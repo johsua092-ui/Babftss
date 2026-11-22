@@ -32,6 +32,8 @@
 
 // ══ bab 195: mesh Pine Tree dari pinetree.obj (export Roblox Studio user) ══
 import { PT_MESH_VERTS, PT_MESH_GROUPS } from './pineTreeMesh.js';
+// ══ bab 245: Locked Door (NSI L3 #1) — geometri di modul sendiri ══
+import { makeLockedDoorGeometry } from './lockedDoor.js';
 
 // objek gabungan supaya blok desain di bawah tetap ringkas dibaca
 const PT_MESH = { verts: PT_MESH_VERTS, groups: PT_MESH_GROUPS };
@@ -602,6 +604,12 @@ export const NSI_PL3_SIZE = [3.0, 1.75, 1.75];
 export const NSI_PL4_SLUG = 'plushie4';
 export const NSI_PL4_SIZE = [1.0, 1.75, 1.0];   // bab 240: block = 2 x 3.5 x 2 studs
 
+// bab 245: Locked Door — NSI LEVEL 3 #1. Ukuran = PERSIS Door L2.
+// Geometri di modul sendiri (src/utils/lockedDoor.js) — dipanggil di
+// makeNsiGeometry; konstanta di sini hanya ukuran (pola NSI_CAKE_SLUG).
+export const NSI_LDR_SLUG = 'locked_door';
+export const NSI_LDR_SIZE = [2.75, 3.5, 0.25];   // 5.5 x 7 x 0.5 studs
+
 export const NSI_SIZES = {
   [NSI_WEDGE_SLUG]: [1, 1, 1],
   [NSI_RAMP_SLUG]: [1, 1, 1],
@@ -629,6 +637,7 @@ export const NSI_SIZES = {
   [NSI_PL2_SLUG]: NSI_PL2_SIZE.slice(),     // bab 236: Plushie 2 3 x 3.5 x 2 studs
   [NSI_PL3_SLUG]: NSI_PL3_SIZE.slice(),
   [NSI_PL4_SLUG]: NSI_PL4_SIZE.slice(),     // bab 240: Plushie 4 2 x 3.5 x 2 studs     // bab 237: Plushie 3 6 x 3.5 x 3.5 studs
+  [NSI_LDR_SLUG]: NSI_LDR_SIZE.slice(),     // bab 245: Locked Door 5.5 x 7 x 0.5 studs
 };
 // 5 chest (ungu/cyan/merah/kuning/hijau) — ukuran IDENTIK (bentuk sama).
 NSI_CHEST_SLUGS.forEach((s) => { NSI_SIZES[s] = [2.25, 1.75, 2.25]; });
@@ -655,7 +664,7 @@ export function getNsiSize(slug) {
 // sejak bab 205/206/208 tapi TIDAK PERNAH didaftarkan di sini → isNsi() false →
 // guard "NSI tidak bisa di-scale" MELESETKAN mereka (gizmo scale terpasang,
 // tanpa toast) — ditemukan audit_nsi.py (scale_ditolak FAIL torch/lamp/candle).
-export const NSI_SLUGS = [NSI_WEDGE_SLUG, NSI_RAMP_SLUG, NSI_TRUSS_SLUG, NSI_SEAT_SLUG, NSI_STEP_SLUG, NSI_MAST_SLUG, NSI_HELM_SLUG, NSI_WINDOW_SLUG, NSI_DOOR_SLUG, NSI_HATCH_SLUG, ...NSI_CHEST_SLUGS, NSI_ST_SLUG, NSI_MT_SLUG, NSI_BT_SLUG, NSI_PT_SLUG, ...NSI_TR_SLUGS, NSI_TC_SLUG, NSI_LP_SLUG, NSI_CD_SLUG, ...NSI_ROD_SLUGS, NSI_IB_SLUG, NSI_CH_SLUG, NSI_TH_SLUG, NSI_FL_SLUG, NSI_STAR_SLUG, NSI_SIGN_SLUG, NSI_BREAD_SLUG, NSI_CAKE_SLUG, NSI_PK_SLUG, NSI_PL1_SLUG, NSI_PL2_SLUG, NSI_PL3_SLUG, NSI_PL4_SLUG];
+export const NSI_SLUGS = [NSI_WEDGE_SLUG, NSI_RAMP_SLUG, NSI_TRUSS_SLUG, NSI_SEAT_SLUG, NSI_STEP_SLUG, NSI_MAST_SLUG, NSI_HELM_SLUG, NSI_WINDOW_SLUG, NSI_DOOR_SLUG, NSI_HATCH_SLUG, ...NSI_CHEST_SLUGS, NSI_ST_SLUG, NSI_MT_SLUG, NSI_BT_SLUG, NSI_PT_SLUG, ...NSI_TR_SLUGS, NSI_TC_SLUG, NSI_LP_SLUG, NSI_CD_SLUG, ...NSI_ROD_SLUGS, NSI_IB_SLUG, NSI_CH_SLUG, NSI_TH_SLUG, NSI_FL_SLUG, NSI_STAR_SLUG, NSI_SIGN_SLUG, NSI_BREAD_SLUG, NSI_CAKE_SLUG, NSI_PK_SLUG, NSI_PL1_SLUG, NSI_PL2_SLUG, NSI_PL3_SLUG, NSI_PL4_SLUG, NSI_LDR_SLUG];
 export function isNsi(slug) {
   return NSI_SLUGS.indexOf(slug) >= 0;
 }
@@ -6251,6 +6260,8 @@ export function makeNsiGeometry(THREE, slug) {
   // bab 237: Plushie 3 (burung merak — vertex color murni)
   if (slug === NSI_PL3_SLUG) return makePlushie3Geometry(THREE);
   if (slug === NSI_PL4_SLUG) return makePlushie4Geometry(THREE);
+  // bab 245: Locked Door (NSI L3 #1 — geometri di modul lockedDoor.js)
+  if (slug === NSI_LDR_SLUG) return makeLockedDoorGeometry(THREE);
   if (NSI_CHEST_SLUGS.indexOf(slug) >= 0) return makeChestGeometry(THREE, slug);
   if (NSI_ROD_SLUGS.indexOf(slug) >= 0) return makeRodGeometry(THREE);
   return null;

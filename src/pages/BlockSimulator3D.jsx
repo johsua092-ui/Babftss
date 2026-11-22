@@ -48,6 +48,8 @@ import {
 } from '../utils/deleteWireframe.js';
 import { disposeCrystalResources } from '../utils/ballCenterDesign.js';
 import { BLOCK_LIBRARY, DEFAULT_BLOCK_SLUG, getBlockDef, getBlockTexture, getBlockIconPath, BLOCK_PLACEHOLDER, preloadBlockTextures, makeBlockMaterial, attachBlockGlow, detachBlockGlow, setGoldEnvRenderer } from '../utils/blockMaterials.js';
+// bab 247: Locked Door (NSI L3 #1) — mekanik buka/tutup (FASE 2, perintah pemilik)
+import { attachLockedLeaf, getLockedLeaf, stepLockedLeaf, makeLockedDoorGeometry, LDR_OPEN_ANGLE } from '../utils/lockedDoor.js';
 // NSI (Non-Scalable Item) — 2026-10-04: geometri khusus (Wedge) + deteksi NSI.
 import { makeNsiGeometry, isNsi, NSI_WEDGE_COLOR, getNsiSize, hasFacing, makeFacingArrowGeometry, NSI_FACING_ARROW_COLOR, directionFromVector, NSI_FACING_DEFAULT_SLUG, getFacingArrowTopY, DOOR_HINGE_X, DOOR_OPEN_ANGLE, HATCH_HINGE_X, HATCH_OPEN_ANGLE, makeSmallTreasureLidGeometry, makeSmallTreasureFullGeometry, makeSmallTreasureBodyGeometry, ST_HINGE_Y, ST_HINGE_Z, ST_OPEN_ANGLE, makeMediumTreasureLidGeometry, makeMediumTreasureFullGeometry, makeMediumTreasureBodyGeometry, MT_HINGE_Y, MT_HINGE_Z, MT_OPEN_ANGLE, makeBigTreasureLidGeometry, makeBigTreasureFullGeometry, makeBigTreasureBodyGeometry, BT_HINGE_Y, BT_HINGE_Z, BT_OPEN_ANGLE, NSI_TC_SLUG,
   LP_LIGHT_Y, LP_LIGHT_COLOR, LP_LIGHT_INTENSITY, LP_LIGHT_DISTANCE, LP_LIGHT_DECAY,
@@ -16370,6 +16372,13 @@ Now you can apply Displacement for detailed effect.`);
           ).applyQuaternion(_baseQ);
           _b.position.copy(_basePos).add(_off);
         }
+        // ── NSI LOCKED DOOR L3 (bab 247): daun ANAK berengsel, bingkai DIAM.
+        //    Ritme 12%/frame + snap saat dekat — sama persis loop Door di atas.
+        for (let _li = 0; _li < _blocks.length; _li++) {
+          const _lb = _blocks[_li];
+          if (!_lb || !_lb.userData || !_lb.userData.isLockedDoor) continue;
+          try { stepLockedLeaf(_lb); } catch (e) {}
+        }
         // ── NSI HATCH (2026-10-09, dikoreksi 2026-10-10): ANIMASI MENGANGKAT ──
         // Engsel di x = HATCH_HINGE_X (tepi KIRI = titik TERJAUH dari gagang).
         // Daun berputar pada sumbu Z → sisi KANAN (tempat gagang) TERANGKAT ke atas.
@@ -17165,7 +17174,7 @@ Now you can apply Displacement for detailed effect.`);
         if (_doorHits.length > 0) {
           // Telusuri ke atas sampai menemukan block pintu (kalau kena anak mesh)
           let _d = _doorHits[0].object;
-          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin)) && _d.parent) _d = _d.parent;
+          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin)) && _d.parent) _d = _d.parent;
           // ── NSI SIGN (bab 222): klik saat DEKAT → MODAL EDIT TEKS ──
           // Jarak = user → Sign: mode avatar = posisi avatar; mode kamera =
           // posisi kamera. SIGN_EDIT_RANGE = 5 block (10 studs) — konstanta.
@@ -17212,6 +17221,14 @@ Now you can apply Displacement for detailed effect.`);
             const _openNow = Math.abs(_dd.target) > 1e-6;
             _dd.target = _openNow ? 0 : DOOR_OPEN_ANGLE;
             return;   // klik pada pintu hanya untuk buka/tutup
+          }
+          // ── NSI LOCKED DOOR L3 (bab 247): klik = buka/tutup, SAMA PERSIS
+          //    Door L2 (engsel kiri, ayun keluar 90°, ritme 12%/frame).
+          if (_d && _d.userData && _d.userData.isLockedDoor) {
+            const _ld = _d.userData.ld || (_d.userData.ld = { angle: 0, target: 0 });
+            const _openNow = Math.abs(_ld.target) > 1e-6;
+            _ld.target = _openNow ? 0 : LDR_OPEN_ANGLE;
+            return;
           }
           // ── NSI HATCH: klik → MENGANGKAT (engsel tepi belakang) ──
           if (_d && _d.userData && _d.userData.isHatch) {
@@ -17358,7 +17375,14 @@ Now you can apply Displacement for detailed effect.`);
               ? makeMediumTreasureBodyGeometry(THREE)
               : (_nsiDef0.slug === 'big_treasure')
                 ? makeBigTreasureBodyGeometry(THREE)
-                : makeNsiGeometry(THREE, _nsiDef0.slug);
+                // bab 247b (BUG "2 pintu"): Locked Door saat DITARUH wajib
+                // BINGKAI saja — daun menjadi ANAK mesh berengsel. Kalau
+                // memakai 'full' (bawaan makeNsiGeometry), daun yang sudah
+                // menyatu + daun anak = DUA PINTU terlihat (bug dilaporkan
+                // pemilik). Pola sama dengan treasure body-only di atas.
+                : (_nsiDef0.slug === 'locked_door')
+                  ? makeLockedDoorGeometry(THREE, 'frame')
+                  : makeNsiGeometry(THREE, _nsiDef0.slug);
           const geo = _nsiGeo0 || new THREE.BoxGeometry(1, 1, 1);
           // Phase 63 (2026-09-11): place menaruh BLOCK dari Block Library
           // (dataset user) — material dari registry blockMaterials.js
@@ -17473,6 +17497,12 @@ Now you can apply Displacement for detailed effect.`);
               block.add(_sp.plane);
               setSignPlaneOf(block, _sp);          // bab 222: plane di WeakMap
             } catch (e) { console.warn('[sign] plane teks gagal:', e && e.message); }
+          }
+          // ── NSI LOCKED DOOR L3 (bab 247): bingkai DIAM + daun ANAK berengsel.
+          //    FASE 2 aktif atas perintah pemilik (2026-11-22): klik buka/tutup.
+          if (blockDef.slug === 'locked_door') {
+            try { attachLockedLeaf(THREE, block, 0); }
+            catch (e) { console.warn('[locked_door] daun berengsel gagal:', e && e.message); }
           }
           // ── NSI PUMPKIN (bab 230): default POLOS saat ditaruh ──
           // GHOST preview = versi BERMAKA, tapi begitu ditaruh → polos
@@ -18987,6 +19017,12 @@ Now you can apply Displacement for detailed effect.`);
           const s = srcUD.door || { angle: 0, target: 0 };
           dstUD.door = { angle: s.angle || 0, target: s.target || 0, applied: s.applied };
         }
+        // bab 247: LOCKED DOOR — status buka/tutup ikut ke hasil clone/mirror.
+        if (srcUD.isLockedDoor || srcUD.blockSlug === 'locked_door') {
+          dstUD.isLockedDoor = true;
+          const s2 = srcUD.ld || { angle: 0, target: 0 };
+          dstUD.ld = { angle: s2.angle || 0, target: s2.target || 0 };
+        }
         if (srcUD.isHatch || srcUD.blockSlug === 'hatch') {
           dstUD.isHatch = true;
           const s = srcUD.hatch || { angle: 0, target: 0 };
@@ -19016,6 +19052,17 @@ Now you can apply Displacement for detailed effect.`);
           // SEMUA clone/mirror — hanya Sign yang boleh dapat plane teks.
           var _slugS = (srcMesh && srcMesh.userData && srcMesh.userData.blockSlug) || '';
           var _slugD = (dstMesh && dstMesh.userData && dstMesh.userData.blockSlug) || '';
+          // bab 247: LOCKED DOOR punya ANAK MESH (daun berengsel) — wajib
+          // dibangun ulang pada clone/mirror/ghost/restore (pola plane Sign).
+          if (_slugS === 'locked_door' || _slugD === 'locked_door') {
+            var _ldA = 0;
+            try {
+              if (srcMesh && srcMesh.userData && srcMesh.userData.ld &&
+                  typeof srcMesh.userData.ld.angle === 'number') _ldA = srcMesh.userData.ld.angle;
+            } catch (e0) {}
+            attachLockedLeaf(THREE, dstMesh, _ldA);
+            return;
+          }
           if (_slugS !== 'sign' && _slugD !== 'sign') return;   // bukan Sign → skip
           // bab 223 (bug #3/#4): BUANG plane teks lama hasil clone()/mirror-bake
           // (teks hilang / KEBALIK) SEBELUM memasang plane baru yang benar.
@@ -19143,6 +19190,8 @@ Now you can apply Displacement for detailed effect.`);
           // pintu (terbuka/tertutup) — transform di atas sudah memuat posisi
           // terbuka, tapi `userData.door` wajib ikut supaya klik tetap bekerja.
           doorAngle: (b.userData && b.userData.door) ? b.userData.door.angle : null,
+          // bab 247: LOCKED DOOR — sudut daun (anak mesh) ikut snapshot
+          ldAngle: (b.userData && b.userData.ld) ? b.userData.ld.angle : null,
           // NSI HATCH: sama — sudut bukaan ikut tersimpan
           hatchAngle: (b.userData && b.userData.hatch) ? b.userData.hatch.angle : null,
           stAngle: (b.userData && b.userData.st) ? b.userData.st.angle : null,
@@ -19258,6 +19307,13 @@ Now you can apply Displacement for detailed effect.`);
             angle: (typeof s.doorAngle === 'number') ? s.doorAngle : 0,
             target: (typeof s.doorAngle === 'number') ? s.doorAngle : 0,
           };
+        }
+        // bab 247: LOCKED DOOR — bangun ulang daun berengsel + sudut tersimpan
+        if (s.blockSlug === 'locked_door' || s.ldAngle !== null && s.ldAngle !== undefined) {
+          block.userData.isLockedDoor = true;
+          const _ldA = (typeof s.ldAngle === 'number') ? s.ldAngle : 0;
+          block.userData.ld = { angle: _ldA, target: _ldA };
+          try { attachLockedLeaf(THREE, block, _ldA); } catch (e) { console.warn('[locked_door] restore daun gagal:', e && e.message); }
         }
         // NSI HATCH: pulihkan status buka/tutup (sama seperti Door)
         if (s.blockSlug === 'hatch' || s.hatchAngle !== null && s.hatchAngle !== undefined) {

@@ -200,6 +200,11 @@ export const BLOCK_LIBRARY = [
   // bab 237: Plushie 3 — vertex color murni (unlit, pola pumpkin).
   { slug: 'plushie3',          name: 'Plushie 3',  label: 'Plushie 3',  roughness: 0.90, metalness: 0.0, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 2 },
   { slug: 'plushie4',          name: 'Plushie 4',  label: 'Plushie 4',  roughness: 0.90, metalness: 0.0, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 2 },
+  // ══ bab 245: LOCKED DOOR — NSI LEVEL 3 #1 (pemilik 2026-11-21) ══
+  // Dimensi PERSIS Door L2 (5.5x7x0.5 studs). Material vertex color unlit
+  // (pola Pumpkin) — makeLockedDoorMaterials. FASE 1 = model; mekanik
+  // buka/tutup = utang FASE 2 (BAB 243).
+  { slug: 'locked_door',       name: 'Locked Door', label: 'Locked Door', roughness: 0.90, metalness: 0.0, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 3 },
 ];
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -412,6 +417,15 @@ export function makeCakeMaterials(THREE) {
     toneMapped: false,    // warna primer tetap jenuh (ACES mendesaturasi)
     fog: false,
   });
+}
+
+/**
+ * makeLockedDoorMaterials(THREE) — NSI "Locked Door" (bab 245).
+ * Material identik Cake/Pumpkin: UNLIT + vertexColors (warna & shading
+ * di-bake di geometri lockedDoor.js).
+ */
+export function makeLockedDoorMaterials(THREE) {
+  return makeCakeMaterials(THREE);
 }
 
 export function makeStarMaterials(THREE) {
@@ -931,6 +945,10 @@ export function makeBlockMaterial(THREE, slug) {
   }
   // bab 240: PLUSHIE 4 — vertex color murni (unlit, sama pola Pumpkin).
   if (slug === 'plushie4') {
+    return makeCakeMaterials(THREE);   // material identik: unlit + vertexColors
+  }
+  // bab 245: LOCKED DOOR — vertex color murni (unlit, sama pola Pumpkin).
+  if (slug === 'locked_door') {
     return makeCakeMaterials(THREE);   // material identik: unlit + vertexColors
   }
   if (def.glow) {

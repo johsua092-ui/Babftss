@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<title>Preview Locked Door — NSI L3 (bab 245)</title>
+<style>
+  html,body{margin:0;padding:0;background:#202028;overflow:hidden}
+  #c{display:block}
+  #info{position:fixed;top:6px;left:8px;color:#cbd5e1;font:12px Inter,sans-serif;background:rgba(0,0,0,.45);padding:3px 6px;border-radius:4px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="info">build <b id="bid">?</b> · tri <b id="tri">?</b> · <b id="ts">?</b> · leaf <b id="leaf">0</b>°</div>
+<script type="module">
+import * as THREE from '/node_modules/three/build/three.module.js';
+import { makeLockedDoorGeometry } from '/src/utils/lockedDoor.js';
+import { makeCakeMaterials } from '/src/utils/blockMaterials.js';
+
+const BUILD = 'r10-quad-868';
+const geoFull = makeLockedDoorGeometry(THREE);
+const TRI = geoFull.getAttribute('position').count / 3;
+document.getElementById('bid').textContent = BUILD;
+document.getElementById('tri').textContent = TRI;
+document.getElementById('ts').textContent = new Date().toISOString().substring(11, 19);
+
+const W = 640, H = 880;
+const canvas = document.getElementById('c');
+canvas.width = W; canvas.height = H;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(W, H, false);
+renderer.setPixelRatio(1);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.setClearColor(0x202028, 1);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, W / H, 0.01, 100);
+const mat = makeCakeMaterials(THREE);
+
+// dua mesh: bingkai statis + daun (bisa diputar untuk bukti FASE 2 / tepi hitam)
+const frameMesh = new THREE.Mesh(makeLockedDoorGeometry(THREE, 'frame'), mat);
+const leafMesh = new THREE.Mesh(makeLockedDoorGeometry(THREE, 'leaf'), mat);
+leafMesh.position.set(-1.020, 0, 0);   // pivot = tepi kiri daun (sesuai Claude)
+leafMesh.geometry.translate(1.020, 0, 0);  // geser geometri agar pivot di engsel
+scene.add(frameMesh); scene.add(leafMesh);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.45));
+const dl = new THREE.DirectionalLight(0xffffff, 1.2); dl.position.set(2, 3, 4); scene.add(dl);
+
+geoFull.computeBoundingBox();
+const bb = geoFull.boundingBox, size = bb.getSize(new THREE.Vector3());
+const center = bb.getCenter(new THREE.Vector3());
+const R0 = (size.y / 2) / Math.tan((50 * Math.PI / 180) / 2) / 0.78;
+let R = R0;
+let yaw = 0;
+function place() {
+  const a = yaw * Math.PI / 180;
+  camera.position.set(center.x + Math.sin(a) * R, center.y + R * 0.10, center.z + Math.cos(a) * R);
+  camera.lookAt(center);
+  renderer.render(scene, camera);
+}
+place();
+window.__LD_READY = true;
+window.__LD_TRI = TRI;
+window.__LD_BUILD = BUILD;
+// HUD DIPANGKUT ke dalam gambar: toDataURL hanya menangkap canvas WebGL,
+// jadi div HUD tidak ikut. Komposit di canvas 2D sebelum ekspor (bukti segar).
+window.__LD_SHOT = () => {
+  const out = document.createElement('canvas');
+  out.width = W; out.height = H;
+  const g = out.getContext('2d');
+  g.drawImage(canvas, 0, 0);
+  g.fillStyle = 'rgba(0,0,0,0.55)';
+  g.fillRect(0, 0, W, 26);
+  g.fillStyle = '#e2e8f0';
+  g.font = '14px monospace';
+  g.fillText(BUILD + ' · tri ' + TRI + ' · ' + new Date().toISOString().substring(11, 19) +
+             ' · leaf ' + document.getElementById('leaf').textContent + 'deg', 10, 18);
+  return out.toDataURL('image/png');
+};
+window.__LD_SET_YAW = (deg) => { yaw = deg; place(); };
+window.__LD_SET_FILL = (fill) => { R = R0 * (0.78 / fill); place(); };
+window.__LD_SET_CAM = (px, py, pz, tx, ty, tz) => {
+  camera.position.set(px, py, pz);
+  camera.lookAt(new THREE.Vector3(tx, ty, tz));
+  renderer.render(scene, camera);
+};
+window.__LD_SET_LEAF = (deg) => {
+  leafMesh.rotation.y = deg * Math.PI / 180;
+  document.getElementById('leaf').textContent = deg;
+  place();
+};
+canvas.addEventListener('click', (e) => {
+  if (e.clientY < canvas.clientHeight * 0.5) { yaw = (yaw + 45) % 360; place(); }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+import * as THREE from 'three';
+import { makeLockedDoorGeometry } from './src/utils/lockedDoor.js';
+const gF = makeLockedDoorGeometry(THREE, 'frame');
+const gL = makeLockedDoorGeometry(THREE, 'leaf');
+const gA = makeLockedDoorGeometry(THREE);
+console.log('tri frame:', gF.getAttribute('position').count / 3);
+console.log('tri leaf :', gL.getAttribute('position').count / 3);
+console.log('tri full :', gA.getAttribute('position').count / 3);
+gA.computeBoundingBox();
+const s = gA.boundingBox.getSize(new THREE.Vector3());
+console.log('bbox full:', s.x.toFixed(4), s.y.toFixed(4), s.z.toFixed(4), '(target 2.75/3.5/0.25)');
+gF.computeBoundingBox();
+const sf = gF.boundingBox.getSize(new THREE.Vector3());
+console.log('bbox frame:', sf.x.toFixed(3), sf.y.toFixed(3), sf.z.toFixed(3));
+gL.computeBoundingBox();
+const sl = gL.boundingBox.getSize(new THREE.Vector3());
+console.log('bbox leaf :', sl.x.toFixed(3), sl.y.toFixed(3), sl.z.toFixed(3));
