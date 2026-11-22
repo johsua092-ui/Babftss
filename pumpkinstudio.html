@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>PUMPKIN STUDIO</title>
+<style>html,body{margin:0;background:#3a3a45}canvas{display:block}</style></head>
+<body>
+<script type="module">
+import * as THREE from '/node_modules/three/build/three.module.js';
+import { makePumpkinGeometry, makePumpkinFaceGeometry } from '/src/utils/blockShapes.js';
+const S = 800;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(S, S);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x3a3a45);
+const gPlain = makePumpkinGeometry(THREE);
+const gFace = makePumpkinFaceGeometry(THREE);
+const mat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false, fog: false });
+const box = new THREE.Mesh(new THREE.BoxGeometry(2, 2.25, 2), new THREE.MeshBasicMaterial({ color: 0x444450, transparent: true, opacity: 0.25 }));
+const edges = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(2, 2.25, 2)), new THREE.LineBasicMaterial({ color: 0x88ff88, transparent: true, opacity: 0.5 }));
+scene.add(box, edges);
+const pk = new THREE.Mesh(gFace, mat);
+scene.add(pk);
+const cam = new THREE.PerspectiveCamera(30, 1, 0.01, 200);
+window.__PK_SET_GEO = (m) => {
+  pk.geometry = (m === 'plain') ? gPlain : gFace;
+  box.visible = edges.visible = (m !== 'crop');
+};
+// render SEKARANG + kembalikan dataURL — satu panggilan atomik utk satu shot
+window.__PK_SHOOT = (azDeg, elDeg, mode) => {
+  window.__PK_SET_GEO(mode);
+  const az = azDeg * Math.PI / 180, el = elDeg * Math.PI / 180;
+  const x = 9 * Math.cos(el) * Math.sin(az);
+  const y = 1.1 + 9 * Math.sin(el);
+  const z = 9 * Math.cos(el) * Math.cos(az);
+  cam.position.set(x, y, z);
+  cam.lookAt(0, 1.1, 0);
+  renderer.render(scene, cam);
+  return renderer.domElement.toDataURL('image/png');
+};
+// initial render
+cam.position.set(0, 1.1, 9); cam.lookAt(0, 1.1, 0);
+renderer.render(scene, cam);
+window.__PK_READY = true;
+</script></body></html>

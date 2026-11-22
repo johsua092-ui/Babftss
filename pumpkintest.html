@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>PUMPKIN FACE TEST</title>
+<style>html,body{margin:0;background:#2a2a35}canvas{display:block}</style></head>
+<body>
+<script type="module">
+import * as THREE from '/node_modules/three/build/three.module.js';
+import { makePumpkinGeometry, makePumpkinFaceGeometry } from '/src/utils/blockShapes.js';
+const SZ = 512;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(SZ, SZ);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x2a2a35);
+const cam = new THREE.PerspectiveCamera(35, 1, 0.01, 100);
+const mat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false, fog: false });
+const gPlain = makePumpkinGeometry(THREE);
+const gFace = makePumpkinFaceGeometry(THREE);
+const m1 = new THREE.Mesh(gPlain, mat); m1.position.set(-1.25, 0, 0);
+const m2 = new THREE.Mesh(gFace, mat); m2.position.set(1.25, 0, 0);
+scene.add(m1, m2);
+// SpotLight pembanding (bukan menghasilkan vertex light — hanya penanda arah)
+const spot = new THREE.SpotLight(0xffb020, 60, 20, 0.66, 0.5, 2);
+spot.position.set(1.25, 0.3, 3.0); scene.add(spot);
+const spotTarget = new THREE.Object3D(); spotTarget.position.set(1.25, -0.2, 8); scene.add(spotTarget);
+spot.target = spotTarget;
+cam.position.set(0, 0.8, 6.2);
+cam.lookAt(0, 0, 0);
+let done = false;
+const go = () => { if (done) return; done = true;
+  renderer.render(scene, cam);
+  window.__PK_DATA = renderer.domElement.toDataURL('image/png');
+  window.__PK_READY = true; };
+function attempt(n) { renderer.render(scene, cam); if (n >= 8) { go(); return; } setTimeout(() => attempt(n + 1), 350); }
+attempt(0);
+</script></body></html>

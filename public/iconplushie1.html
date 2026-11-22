@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<title>Icon Plushie 1 — NSI L2 (bab 235)</title>
+<style>
+  html,body{margin:0;padding:0;background:transparent;overflow:hidden}
+  #c{display:block}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script type="module">
+// ══════════════════════════════════════════════════════════════════════
+// Halaman render IKON NSI "Pumpkin" — work file, TER-GITIGNORE.
+// Kontrak: bab 131.3 (tekstur), 131.5 (kamera dihitung), 132.2 (vertexColors
+// WAJIB — pumpkin full vertex color), 134 (tanpa rAF; render + retry).
+// Latar transparan; ikon = labu BERMAKA (identitas jack-o'-lantern, sesuai
+// referensi pemilik); TANPA aura (aura = efek klik di scene, bukan item).
+// ══════════════════════════════════════════════════════════════════════
+import * as THREE from '/node_modules/three/build/three.module.js';
+import { makePlushie1Geometry } from '/src/utils/blockShapes.js';
+
+const S = 256, DPR = 1;
+const canvas = document.getElementById('c');
+canvas.width = S; canvas.height = S;
+canvas.style.width = S + 'px'; canvas.style.height = S + 'px';
+
+const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, preserveDrawingBuffer: true });
+renderer.setClearColor(0x000000, 0);
+renderer.setSize(S, S, false);
+renderer.setPixelRatio(DPR);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, S / S, 0.01, 100);
+
+// pumpkin = MeshBasicMaterial (unlit) + vertexColors — PERSIS app (bab 132.2)
+const geo = makePlushie1Geometry(THREE);
+const mat = new THREE.MeshBasicMaterial({ fog: false });
+if (geo.attributes && geo.attributes.color) { mat.vertexColors = true; mat.needsUpdate = true; }
+const pk = new THREE.Mesh(geo, mat);
+scene.add(pk);
+
+// ── kamera (131.5): R = (tinggi/2)/tan(fov/2)/fill, fill 0.62 — depan + sedikit atas
+geo.computeBoundingBox();
+const bb = geo.boundingBox;
+const LEBAR = bb.max.x - bb.min.x;                      // 2.25 — dimensi terbesar (menghadap kamera)
+const FOV = 60 * Math.PI / 180, FILL = 0.62;
+const R = (LEBAR / 2) / Math.tan(FOV / 2) / FILL;
+camera.position.set(R * 0.04, R * 0.14, R);
+camera.lookAt(0, -0.05, 0);
+
+function render() {
+  renderer.render(scene, camera);
+  try {
+    const gl = renderer.getContext();
+    const px = new Uint8Array(4);
+    gl.readPixels(Math.floor(S / 2), Math.floor(S / 2), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    return px[3] !== 0;
+  } catch (e) { return false; }
+}
+
+let tries = 0;
+function tick() {
+  const ok = render();
+  if (ok || tries > 30) {
+    window.__ICONS_READY = true;
+    window.__grab = function () {
+      render();
+      return canvas.toDataURL('image/png');
+    };
+  } else {
+    tries++;
+    setTimeout(tick, 120);
+  }
+}
+tick();
+</script>
+</body>
+</html>
