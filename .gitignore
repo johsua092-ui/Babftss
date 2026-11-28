@@ -220,3 +220,7 @@ public/iconpumpkin.html
 public/iconswitch.html
 public/previewswitch.html
 _tmp_*.mjs
+
+# bab 256: work file light bulb (localhost-only — ikon final tetap di public/blocks/icon/)
+public/iconlightbulb.html
+public/previewlightbulb.html

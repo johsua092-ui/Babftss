@@ -211,6 +211,9 @@ export const BLOCK_LIBRARY = [
   // FASE 1 = model (dua keadaan visual: MATI merah / NYALA hijau); mekanik
   // klik-toggle = FASE 2 (BAB 243). Material unlit vertex-color.
   { slug: 'switch',            name: 'Switch', label: 'Switch', roughness: 0.90, metalness: 0.0, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 3, nsiL3No: nsiL3No('Switch') },
+  // bab 256: LIGHT BULB (NSI L3 #41, database pemilik) — 0.6 x 0.9 x 0.6 studs.
+  // FASE 1 = model: bola kaca (alpha per-vertex) + leher + dudukan navy.
+  { slug: 'light_bulb',        name: 'Light Bulb', label: 'Light Bulb', roughness: 0.18, metalness: 0.0, transparent: true, opacity: 1.0, nsi: true, nsiLevel: 3, nsiL3No: nsiL3No('Light Bulb') },
 ];
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -432,6 +435,35 @@ export function makeCakeMaterials(THREE) {
  */
 export function makeLockedDoorMaterials(THREE) {
   return makeCakeMaterials(THREE);
+}
+
+/**
+ * makeLightBulbMaterials(THREE) — NSI L3 #41 "Light Bulb" (bab 256).
+ * SATU material + vertex color RGBA (itemSize 4 — pola Window bab 134):
+ * alpha kaca 0.45, dudukan 1.0 → kaca tembus, dudukan pekat.
+ * depthWrite:true WAJIB (pelajaran Window: mematikan depthWrite membuat
+ * bagian opaque ikut tembus). TIDAK memakai material array (hindari jalur
+ * array yang pernah blank page — bab 223).
+ */
+export function makeLightBulbMaterials(THREE) {
+  // DUA MATERIAL (material array + geometry groups):
+  //   [0] GLASS — bola/leher/shell: transparan (alpha per-vertex)
+  //   [1] DUDUKAN — OPAQUE PENUH (transparency 0, depthWrite true)
+  // Permintaan pemilik (2026-11-28): "dudukannya yang warna hitam TIDAK BOLEH
+  // transparan, itu padat jadi transparannya 0". Sebelumnya satu material
+  // transparan dipakai seluruh mesh → dudukan ikut blend.
+  const glass = new THREE.MeshBasicMaterial({
+    vertexColors: true, transparent: true, opacity: 1.0,
+    depthWrite: false, side: THREE.FrontSide, toneMapped: false, fog: false,
+  });
+  const base = new THREE.MeshBasicMaterial({
+    vertexColors: true,
+    transparent: false,      // ← 0 transparansi (padat)
+    opacity: 1.0,
+    depthWrite: true,        // menulis depth = benar-benar solid
+    side: THREE.FrontSide, toneMapped: false, fog: false,
+  });
+  return [glass, base];
 }
 
 export function makeStarMaterials(THREE) {
@@ -961,6 +993,10 @@ export function makeBlockMaterial(THREE, slug) {
   // dan shading tuas terbaca tanpa cahaya scene.
   if (slug === 'switch') {
     return makeCakeMaterials(THREE);
+  }
+  // bab 256: LIGHT BULB — kaca transparan via alpha per-vertex (RGBA).
+  if (slug === 'light_bulb') {
+    return makeLightBulbMaterials(THREE);
   }
   if (def.glow) {
     const mat = new THREE.MeshStandardMaterial({
