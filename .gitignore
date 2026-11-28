@@ -216,4 +216,7 @@ public/previewsign.html
 # bab 230-232: work file pumpkin (localhost-only)
 public/iconcake.html
 public/iconpumpkin.html
+# bab 249: work file switch (localhost-only — ikon final tetap di public/blocks/icon/)
+public/iconswitch.html
+public/previewswitch.html
 _tmp_*.mjs

@@ -30,6 +30,7 @@
    Semua fungsi lain menunggu `RAPIER` siap (guard `if (!RAPIER) return ...`).
    ================================================================ */
 import { PHYS_BY_SLUG, MAX_SUBSTEPS, GRAVITY, FIXED_DT, MAX_FRAME_DT } from './physicsEngine.js';
+import { SW_BBOX } from './nsiSwitch.js';
 
 export { GRAVITY, FIXED_DT, MAX_FRAME_DT };
 
@@ -150,6 +151,20 @@ function applyFlatLock(body) {
 
 /** Half-extent collider dari mesh (memperhitungkan scale non-uniform). */
 function halfExtentsOf(mesh) {
+  // bab 254 r20 (laporan pemilik 28 Nov: switch unanchor TENGGELAM saat jatuh):
+  // geometri utama switch = HOUSING saja (bilah & panel indikator = anak mesh),
+  // bbox-nya y −0.1638..−0.0038 → tengah bbox −0.0838 DI BAWAH origin, sedangkan
+  // collider cuboid selalu dipusatkan di origin body → visual tenggelam 0.0838
+  // block saat rest. Pakai bbox model PENUH (SW_BBOX — pusat origin persis
+  // bab 249) supaya collider = yang terlihat.
+  if (mesh.userData && mesh.userData.isSwitch) {
+    const sx = Math.abs(mesh.scale.x || 1), sy = Math.abs(mesh.scale.y || 1), sz = Math.abs(mesh.scale.z || 1);
+    return {
+      x: Math.max(0.01, (SW_BBOX[0] / 2) * sx),
+      y: Math.max(0.01, (SW_BBOX[1] / 2) * sy),
+      z: Math.max(0.01, (SW_BBOX[2] / 2) * sz),
+    };
+  }
   const g = mesh.geometry;
   if (!g) return { x: 0.5, y: 0.5, z: 0.5 };
   if (!g.boundingBox) g.computeBoundingBox();

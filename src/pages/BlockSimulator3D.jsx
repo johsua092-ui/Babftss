@@ -48,8 +48,17 @@ import {
 } from '../utils/deleteWireframe.js';
 import { disposeCrystalResources } from '../utils/ballCenterDesign.js';
 import { BLOCK_LIBRARY, DEFAULT_BLOCK_SLUG, getBlockDef, getBlockTexture, getBlockIconPath, BLOCK_PLACEHOLDER, preloadBlockTextures, makeBlockMaterial, attachBlockGlow, detachBlockGlow, setGoldEnvRenderer } from '../utils/blockMaterials.js';
+// bab 248.4/248.5: urutan tampil NSI Level 3 WAJIB ikut nomor database (bukan urutan pengerjaan)
+import { nsiL3NoOfBlock } from '../utils/nsiL3Order.js';
 // bab 247: Locked Door (NSI L3 #1) — mekanik buka/tutup (FASE 2, perintah pemilik)
 import { attachLockedLeaf, getLockedLeaf, stepLockedLeaf, makeLockedDoorGeometry, LDR_OPEN_ANGLE } from '../utils/lockedDoor.js';
+// bab 248: Switch (NSI L3 #40) — rocker bertumpu TENGAH + klik-toggle
+// (perintah pemilik 2026-11-25: "harusnya di tengah", "harus bisa diklik",
+//  "defaultnya aslinya merah"). FASE 2 aktif.
+import {
+  NSI_SW_SLUG, attachSwitchParts, setSwitchIndicator, stepSwitch,
+  SW_ON_TILT, SW_OFF_TILT, SW_BBOX,
+} from '../utils/nsiSwitch.js';
 // NSI (Non-Scalable Item) — 2026-10-04: geometri khusus (Wedge) + deteksi NSI.
 import { makeNsiGeometry, isNsi, NSI_WEDGE_COLOR, getNsiSize, hasFacing, makeFacingArrowGeometry, NSI_FACING_ARROW_COLOR, directionFromVector, NSI_FACING_DEFAULT_SLUG, getFacingArrowTopY, DOOR_HINGE_X, DOOR_OPEN_ANGLE, HATCH_HINGE_X, HATCH_OPEN_ANGLE, makeSmallTreasureLidGeometry, makeSmallTreasureFullGeometry, makeSmallTreasureBodyGeometry, ST_HINGE_Y, ST_HINGE_Z, ST_OPEN_ANGLE, makeMediumTreasureLidGeometry, makeMediumTreasureFullGeometry, makeMediumTreasureBodyGeometry, MT_HINGE_Y, MT_HINGE_Z, MT_OPEN_ANGLE, makeBigTreasureLidGeometry, makeBigTreasureFullGeometry, makeBigTreasureBodyGeometry, BT_HINGE_Y, BT_HINGE_Z, BT_OPEN_ANGLE, NSI_TC_SLUG,
   LP_LIGHT_Y, LP_LIGHT_COLOR, LP_LIGHT_INTENSITY, LP_LIGHT_DISTANCE, LP_LIGHT_DECAY,
@@ -16379,6 +16388,13 @@ Now you can apply Displacement for detailed effect.`);
           if (!_lb || !_lb.userData || !_lb.userData.isLockedDoor) continue;
           try { stepLockedLeaf(_lb); } catch (e) {}
         }
+        // ── NSI SWITCH L3 #40 (bab 248): rocker berputar ke posisi lawan ──
+        // 18%/frame + snap saat dekat — ritme sama Door/Hatch/LockedDoor.
+        for (let _si = 0; _si < _blocks.length; _si++) {
+          const _sb = _blocks[_si];
+          if (!_sb || !_sb.userData || !_sb.userData.isSwitch) continue;
+          try { stepSwitch(_sb); } catch (e) {}
+        }
         // ── NSI HATCH (2026-10-09, dikoreksi 2026-10-10): ANIMASI MENGANGKAT ──
         // Engsel di x = HATCH_HINGE_X (tepi KIRI = titik TERJAUH dari gagang).
         // Daun berputar pada sumbu Z → sisi KANAN (tempat gagang) TERANGKAT ke atas.
@@ -16737,7 +16753,14 @@ Now you can apply Displacement for detailed effect.`);
       // setengah-ukuran DUNIA (AABB). Rotasi 0° = hasil identik rumus lama
       // (NOL regresi untuk semua NSI & block biasa).
       const _nsiSz0 = getNsiSize(selectedBlockTypeRef.current);
-      const _hx = _nsiSz0[0] / 2, _hy = _nsiSz0[1] / 2, _hz = _nsiSz0[2] / 2;
+      // bab 254 r20 (laporan pemilik 28 Nov: "switch di atas block NGAMBANG"):
+      // geometri switch LEBIH KECIL dari plafon NSI_SIZES-nya (flat foto-akurat
+      // tinggi 0.3276 vs plafon 0.55) — offset penempatan wajib pakai setengah
+      // bbox MODEL NYATA (SW_BBOX). Pakai plafon = pusat melayang
+      // 0.275 − 0.1638 = 0.111 block di atas permukaan. Item lain: plafon =
+      // geometrinya sendiri → NOL regresi.
+      const _halfSrc = (selectedBlockTypeRef.current === NSI_SW_SLUG) ? SW_BBOX : _nsiSz0;
+      const _hx = _halfSrc[0] / 2, _hy = _halfSrc[1] / 2, _hz = _halfSrc[2] / 2;
       const _ghMesh = threeRef.current && threeRef.current.ghostBlock;
       const _ghQ = _ghMesh ? _ghMesh.quaternion : null;
       let _hHalf = _hy;
@@ -17174,7 +17197,7 @@ Now you can apply Displacement for detailed effect.`);
         if (_doorHits.length > 0) {
           // Telusuri ke atas sampai menemukan block pintu (kalau kena anak mesh)
           let _d = _doorHits[0].object;
-          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin)) && _d.parent) _d = _d.parent;
+          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin || _d.userData.isSwitch)) && _d.parent) _d = _d.parent;
           // ── NSI SIGN (bab 222): klik saat DEKAT → MODAL EDIT TEKS ──
           // Jarak = user → Sign: mode avatar = posisi avatar; mode kamera =
           // posisi kamera. SIGN_EDIT_RANGE = 5 block (10 studs) — konstanta.
@@ -17244,6 +17267,19 @@ Now you can apply Displacement for detailed effect.`);
           if (_d && _d.userData && _d.userData.isPumpkin) {
             _pkToggleFace(_d);
             return;   // klik pumpkin hanya untuk toggle muka
+          }
+          // ── NSI SWITCH L3 #40 (bab 248, perintah pemilik 2026-11-25) ──
+          // Klik = rocker berputar ke arah SEBALIKNYA + indikator bertukar
+          // MERAH ↔ HIJAU. Default saat ditaruh = MATI = MERAH (SW_OFF_TILT).
+          // Animasi halus dijalankan di loop animate() lewat stepSwitch().
+          if (_d && _d.userData && _d.userData.isSwitch) {
+            const _sw = _d.userData.sw || (_d.userData.sw = {
+              on: false, angle: SW_OFF_TILT, target: SW_OFF_TILT, paddle: null, indicator: null,
+            });
+            const _nyala = !_sw.on;
+            _sw.target = _nyala ? SW_ON_TILT : SW_OFF_TILT;
+            try { setSwitchIndicator(THREE, _d, _nyala); } catch (e) {}
+            return;   // klik switch hanya untuk toggle saklar
           }
         }
       }
@@ -17511,6 +17547,13 @@ Now you can apply Displacement for detailed effect.`);
           if (blockDef.slug === NSI_PK_SLUG) {
             block.userData.isPumpkin = true;
             block.userData.pk = { on: false, light: null };
+          }
+          // ── NSI SWITCH L3 #40 (bab 248): rocker + indikator jadi ANAK mesh ──
+          // Supaya dayung bisa diputar tanpa membangun ulang blok. Default
+          // saat baru ditaruh = MATI (MERAH), sama seperti Pumpkin default polos.
+          if (blockDef.slug === NSI_SW_SLUG) {
+            try { attachSwitchParts(THREE, block, false); }
+            catch (e) { console.warn('[switch] bagian saklar gagal:', e && e.message); }
           }
           // SCALE BUG 2 FIX: tiling awal (basis UV dicatat; scale 1,1,1 =
           // uv 0..1 — pemanggilan ini menyiapkan basis supaya drag scale
@@ -19043,6 +19086,12 @@ Now you can apply Displacement for detailed effect.`);
           dstUD.st.openAngle = (typeof s.openAngle === 'number') ? s.openAngle
             : (_big ? BT_OPEN_ANGLE : MT_OPEN_ANGLE);
         }
+        // bab 248: SWITCH L3 #40 — status nyala ikut ke hasil clone/mirror.
+        if (srcUD.isSwitch || srcUD.blockSlug === 'switch') {
+          const _swS = srcUD.sw || { on: false };
+          dstUD.isSwitch = true;
+          dstUD.sw = { on: !!_swS.on, angle: 0, target: 0, paddle: null, indicator: null };
+        }
       };
       // ── FIX bab 164: helper deferred untuk jalur ghost otomatis
       // ── bab 222: pasang PLANE TEKS pada Sign hasil clone/mirror/ghost ──
@@ -19054,8 +19103,13 @@ Now you can apply Displacement for detailed effect.`);
           var _slugD = (dstMesh && dstMesh.userData && dstMesh.userData.blockSlug) || '';
           // bab 247: LOCKED DOOR punya ANAK MESH (daun berengsel) — wajib
           // dibangun ulang pada clone/mirror/ghost/restore (pola plane Sign).
-          if (_slugS === 'locked_door' || _slugD === 'locked_door') {
-            var _ldA = 0;
+          // bab 248: SWITCH sama — dayung + pelat indikator juga anak mesh.
+          if (_slugS === 'switch' || _slugD === 'switch') {
+            var _swNyala = !!(srcMesh && srcMesh.userData && srcMesh.userData.sw && srcMesh.userData.sw.on);
+            attachSwitchParts(THREE, dstMesh, _swNyala);
+            return;
+          }
+          if (_slugS === 'locked_door' || _slugD === 'locked_door') {            var _ldA = 0;
             try {
               if (srcMesh && srcMesh.userData && srcMesh.userData.ld &&
                   typeof srcMesh.userData.ld.angle === 'number') _ldA = srcMesh.userData.ld.angle;
@@ -19114,6 +19168,11 @@ Now you can apply Displacement for detailed effect.`);
             // bab 230: pumpkin via addBlock juga POLOS + siap toggle
             b.userData.isPumpkin = true;
             b.userData.pk = { on: false, light: null };
+          }
+          if (slug === NSI_SW_SLUG) {
+            // bab 248: switch via addBlock juga MATI (MERAH) + siap toggle
+            try { attachSwitchParts(THREE, b, false); }
+            catch (e) { console.warn('[switch] addBlock bagian gagal:', e && e.message); }
           }
           scene.add(b);
           threeRef.current.blocks.push(b);
@@ -19194,6 +19253,9 @@ Now you can apply Displacement for detailed effect.`);
           ldAngle: (b.userData && b.userData.ld) ? b.userData.ld.angle : null,
           // NSI HATCH: sama — sudut bukaan ikut tersimpan
           hatchAngle: (b.userData && b.userData.hatch) ? b.userData.hatch.angle : null,
+          // bab 248: SWITCH L3 #40 — status nyala ikut snapshot (undo/redo,
+          // dan semua jalur rebuild yang membaca restoreState).
+          swOn: (b.userData && b.userData.sw) ? !!b.userData.sw.on : null,
           stAngle: (b.userData && b.userData.st) ? b.userData.st.angle : null,
           // FIX bab 177: simpan TANDA sudut buka (peti hasil mirror = +2.06)
           stOpenAngle: (b.userData && b.userData.st && typeof b.userData.st.openAngle === 'number')
@@ -19314,6 +19376,13 @@ Now you can apply Displacement for detailed effect.`);
           const _ldA = (typeof s.ldAngle === 'number') ? s.ldAngle : 0;
           block.userData.ld = { angle: _ldA, target: _ldA };
           try { attachLockedLeaf(THREE, block, _ldA); } catch (e) { console.warn('[locked_door] restore daun gagal:', e && e.message); }
+        }
+        // bab 248: SWITCH L3 #40 — bangun ulang dayung + indikator (anak mesh)
+        // dengan status nyala tersimpan. Tanpa ini, switch hasil undo/redo
+        // jadi pangkal kosong tanpa dayung.
+        if (s.blockSlug === 'switch' || s.swOn !== null && s.swOn !== undefined) {
+          try { attachSwitchParts(THREE, block, s.swOn === true); }
+          catch (e) { console.warn('[switch] restore bagian gagal:', e && e.message); }
         }
         // NSI HATCH: pulihkan status buka/tutup (sama seperti Door)
         if (s.blockSlug === 'hatch' || s.hatchAngle !== null && s.hatchAngle !== undefined) {
@@ -25335,7 +25404,11 @@ Now you can apply Displacement for detailed effect.`);
               } else if (blockPanelTab === 'nsi2') {
                 items = BLOCK_LIBRARY.filter(b => lvlOf(b) === 2);
               } else if (blockPanelTab === 'nsi3') {
-                items = BLOCK_LIBRARY.filter(b => lvlOf(b) === 3);
+                // bab 248.5 INSERT BY NUMBER: urutan tampil = nomor database NSI L3.
+                // Pemilik bekerja acak (61→17→46→9); panel tetap tampil 1,9,17,46,61.
+                items = BLOCK_LIBRARY
+                  .filter(b => lvlOf(b) === 3)
+                  .sort((a, b) => nsiL3NoOfBlock(a) - nsiL3NoOfBlock(b));
               } else {
                 const q = (blockSearchQuery || '').trim().toLowerCase();
                 items = BLOCK_LIBRARY.filter(b => !q
