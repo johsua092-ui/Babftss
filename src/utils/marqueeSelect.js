@@ -161,6 +161,9 @@ export const MARQUEE_COLOR_BY_TOOL = {
   // hijau property (#12B34A) supaya identitas tool tetap konsisten
   // (satu sumber kebenaran warna per tool).
   property: '#12B34A',
+  // bab 275 (2026-11-29): Select Box untuk tool BINDING → memakai warna
+  // identitas Binding (ungu gelap #6D28D9, sama dengan tombol di rak).
+  binding: '#6D28D9',
 };
 
 // ══════════════════════════════════════════════════════════════════════

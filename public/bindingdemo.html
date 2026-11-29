@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<title>Binding Wire Demo — Switch → Light Bulb (bab 258)</title>
+<style>
+  html,body{margin:0;padding:0;background:#101720;overflow:hidden}
+  #c{display:block}
+  #hud{position:fixed;left:16px;top:12px;color:#e2e8f0;font:bold 15px sans-serif;letter-spacing:.3px}
+  #state{position:fixed;left:16px;top:38px;color:#9fb2c8;font:13px monospace}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">BINDING — Switch (INPUT) ⇢ Light Bulb (OUTPUT)</div>
+<div id="state">state: OFF</div>
+<script type="module">
+import * as THREE from '/node_modules/three/build/three.module.js';
+import { makeNsiGeometry, getNsiSize } from '/src/utils/blockShapes.js';
+import { makeBlockMaterial } from '/src/utils/blockMaterials.js';
+import { makeBindingWire } from '/src/utils/bindingWire.js';
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setSize(innerWidth, innerHeight, false);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.setClearColor(0x101720, 1);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0x101720, 14, 30);
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.01, 100);
+camera.position.set(0.3, 1.7, 5.4);
+camera.lookAt(0, 0.45, 0);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.45));
+const dir = new THREE.DirectionalLight(0xffffff, 1.2); dir.position.set(2, 4, 3); scene.add(dir);
+scene.add(new THREE.HemisphereLight(0xbcd4ff, 0x202028, 0.35));
+
+// lantai
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), new THREE.MeshStandardMaterial({ color: 0x1a2430, roughness: 1 }));
+floor.rotation.x = -Math.PI / 2; scene.add(floor);
+const grid = new THREE.GridHelper(24, 24, 0x2b3a4a, 0x223040);
+grid.position.y = 0.001; scene.add(grid);
+
+// ── Switch (INPUT) di kiri; Light Bulb (OUTPUT) di kanan ────────────────
+// FIX (2026-11-29): JANGAN pakai getNsiSize (itu PLAFON, bukan bbox nyata).
+// Plafon switch 0.65x0.55x1.15 sedangkan geometri nyata 0.65x0.16x0.35 →
+// benda & ujung kabel melayang (vision: "ujung melayang", skor 7.5).
+const swGeo = makeNsiGeometry(THREE, 'switch');
+const lbGeo = makeNsiGeometry(THREE, 'light_bulb');
+swGeo.computeBoundingBox(); lbGeo.computeBoundingBox();
+const swBB = swGeo.boundingBox, lbBB = lbGeo.boundingBox;
+
+const sw = new THREE.Mesh(swGeo, makeBlockMaterial(THREE, 'switch'));
+sw.position.set(-2.1, -swBB.min.y, 0);           // duduk tepat di lantai
+sw.userData.slug = 'switch'; scene.add(sw);
+
+const lbMats = makeBlockMaterial(THREE, 'light_bulb');
+const lb = new THREE.Mesh(lbGeo, lbMats);
+lb.position.set(2.1, -lbBB.min.y, 0);
+lb.userData.slug = 'light_bulb'; scene.add(lb);
+
+// ── Kabel: jangkar presisi dari PERMUKAAN bbox nyata (inset 2%) ────────
+const from = new THREE.Vector3(
+  sw.position.x + swBB.max.x * 0.55,        // masuk ke dalam badan (bukan di tepi)
+  sw.position.y + swBB.min.y + (swBB.max.y - swBB.min.y) * 0.55,
+  0
+);
+const to = new THREE.Vector3(
+  lb.position.x + lbBB.min.x * 0.55,
+  lb.position.y + lbBB.min.y + (lbBB.max.y - lbBB.min.y) * 0.55,
+  0
+);
+const wire = makeBindingWire(THREE, from, to, { radius: 0.05, sag: 0.42, repeat: 2 });
+scene.add(wire);
+
+// lampu bohlam (efek nyala)
+const bulbLight = new THREE.PointLight(0xffd9a0, 0, 7, 2);
+bulbLight.position.copy(lb.position).add(new THREE.Vector3(0, 0.08, 0));
+scene.add(bulbLight);
+
+// ── State ON/OFF ───────────────────────────────────────────────────────
+const OFF_COLOR = new THREE.Color(0x78787e);
+const ON_COLOR = new THREE.Color(0xfff0c8);
+const glassMat = Array.isArray(lbMats) ? lbMats[0] : lbMats;
+let on = false;
+const stateEl = document.getElementById('state');
+function applyState() {
+  if (glassMat && glassMat.color) glassMat.color.copy(on ? ON_COLOR : OFF_COLOR);
+  bulbLight.intensity = on ? 6.0 : 0;
+  stateEl.textContent = 'state: ' + (on ? 'ON (bohlam menyala)' : 'OFF');
+  window.__STATE = on;
+}
+function toggle() { on = !on; applyState(); }
+window.__TOGGLE = toggle;
+window.__STATE = false;
+applyState();
+
+// klik switch untuk toggle
+const ray = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+canvas.addEventListener('pointerdown', (e) => {
+  ndc.x = (e.clientX / innerWidth) * 2 - 1;
+  ndc.y = -(e.clientY / innerHeight) * 2 + 1;
+  ray.setFromCamera(ndc, camera);
+  if (ray.intersectObject(sw, true).length) toggle();
+});
+
+// ── Animasi kabel (wajib bergerak INPUT → OUTPUT) ──────────────────────
+const clock = new THREE.Clock();
+function loop() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  wire.userData.animate(dt);
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+loop();
+window.__READY = true;
+window.__GRAB = () => renderer.domElement.toDataURL('image/png');
+</script>
+</body>
+</html>

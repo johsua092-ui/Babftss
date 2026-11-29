@@ -223,19 +223,32 @@ function _box(faces, cols, scales, x0, x1, y0, y1, z0, z1, hex, shTop) {
 function _paint(THREE, g, faces, cols, scales) {
   const pos = g.getAttribute('position');
   const col = new Float32Array(pos.count * 3);
+  // ATURAN PEMILIK (2026-11-29): saat switch DICAT, HANYA bilah (tuas balok
+  // pegangan) + kubah setengah lingkaran putih yang berubah warna. Badan/kotak
+  // (SW_FRAME) dan pelat indikator (merah/hijau) TIDAK boleh berubah.
+  // Caranya: tandai vertex milik bagian SW_LEVER (kubah + bilah) lewat atribut
+  // `leverMask`, plus simpan faktor shading per vertex supaya repaint tetap
+  // mempertahankan gradasi 0.86–1.0 (bukan warna rata).
+  const lever = new Float32Array(pos.count);
+  const shade = new Float32Array(pos.count);
   let vi = 0;
   for (let f = 0; f < faces.length; f++) {
     const c = new THREE.Color(cols[f]);
     const sc = scales[f] != null ? scales[f] : 1.0;
+    const isLever = cols[f] === SW_LEVER ? 1 : 0;
     const vCnt = faces[f].length === 4 ? 6 : 3;
     for (let k = 0; k < vCnt; k++) {
       col[vi * 3] = Math.min(1, c.r * sc);
       col[vi * 3 + 1] = Math.min(1, c.g * sc);
       col[vi * 3 + 2] = Math.min(1, c.b * sc);
+      lever[vi] = isLever;
+      shade[vi] = sc;
       vi++;
     }
   }
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.setAttribute('leverMask', new THREE.BufferAttribute(lever, 1));
+  g.setAttribute('shadeFactor', new THREE.BufferAttribute(shade, 1));
   return g;
 }
 
@@ -483,6 +496,13 @@ export function attachSwitchParts(THREE, block, on) {
   block.userData.sw = { on: !!on, angle: on ? SW_ON_TILT : SW_OFF_TILT,
                         target: on ? SW_ON_TILT : SW_OFF_TILT, paddle, indicator: null };
   setSwitchIndicator(THREE, block, !!on);
+  // Warna cat yang pernah diterapkan ikut dipulihkan: fungsi ini membangun
+  // ULANG geometri (kubah + bilah), jadi tanpa repaint warna cat akan hilang
+  // saat restore/undo, clone, mirror, atau load.
+  const _pc = block.material && block.material.userData && block.material.userData.paintColor;
+  if (_pc) {
+    try { paintSwitchLever(THREE, block, _pc); } catch (e) {}
+  }
   return paddle;
 }
 
@@ -494,6 +514,59 @@ export function getSwitchPaddle(block) {
     if (c.userData && c.userData.isSwitchPaddle) return c;
   }
   return null;
+}
+
+/**
+ * CAT SWITCH — HANYA bilah (tuas balok pegangan) + kubah setengah lingkaran.
+ * Perintah pemilik 2026-11-29: "yang berubah warnanya itu yang tuas balok
+ * pegangan saklar dan gulungan setengah lingkaran yang warna putih itu…
+ * sisanya tidak berubah". Kotak/badan + pelat indikator merah/hijau TIDAK
+ * disentuh.
+ *
+ * Cara kerja: geometry saklar membawa atribut `leverMask` (1 = kubah/bilah)
+ * + `shadeFactor` (0,86–1,0) dari _paint(). Repaint hanya vertex mask=1,
+ * warna = target × shade → gradasi asli tetap utuh (tidak jadi warna rata).
+ *
+ * Dipakai oleh: tool Paint (applyPaint) + restoreState (undo/redo) +
+ * attachSwitchParts (clone/mirror/restore otomatis ikut warna).
+ */
+export function paintSwitchLever(THREE, block, hex) {
+  if (!block || !hex) return false;
+  const col = new THREE.Color(hex);
+  const geos = [];
+  if (block.geometry) geos.push(block.geometry);
+  const paddle = getSwitchPaddle(block);
+  if (paddle && paddle.geometry) geos.push(paddle.geometry);
+
+  let touched = false;
+  for (const g of geos) {
+    const mask = g.getAttribute ? g.getAttribute('leverMask') : null;
+    const c = g.getAttribute ? g.getAttribute('color') : null;
+    if (!mask || !c) continue;
+    const shade = g.getAttribute('shadeFactor');
+    for (let i = 0; i < c.count; i++) {
+      if (mask.getX(i) < 0.5) continue;
+      const s = shade ? shade.getX(i) : 1;
+      c.setXYZ(i, Math.min(1, col.r * s), Math.min(1, col.g * s), Math.min(1, col.b * s));
+      touched = true;
+    }
+    c.needsUpdate = true;
+  }
+  if (!touched) return false;
+
+  // Simpan warna untuk snapshot undo/redo (dan supaya clone/mirror ikut).
+  const mats = Array.isArray(block.material) ? block.material : [block.material];
+  for (const m of mats) {
+    if (!m) continue;
+    m.userData = m.userData || {};
+    m.userData.paintColor = hex;
+  }
+  const pm = paddle && paddle.material;
+  if (pm && pm !== block.material) {
+    pm.userData = pm.userData || {};
+    pm.userData.paintColor = hex;
+  }
+  return true;
 }
 
 /** Lama animasi bilah (ms). Pemilik 27 Nov: "cuman ada animasi nya! gak tiba

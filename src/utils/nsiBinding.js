@@ -1,0 +1,824 @@
+// ══════════════════════════════════════════════════════════════════════════
+// nsiBinding.js — SISTEM BINDING NSI MECHANICAL (BAB 258, FASE 1)
+// ══════════════════════════════════════════════════════════════════════════
+// Aturan yang DITEGAKKAN (kontrak bab 258.1–258.3):
+//  - Mechanical INPUT  = sumber sinyal (Switch, NSI L3 #40).
+//  - Mechanical OUTPUT = penerima sinyal (Light Bulb, NSI L3 #41).
+//  - Matriks: INPUT→INPUT ✗ · OUTPUT→OUTPUT ✗ · OUTPUT→INPUT ✗ · INPUT→OUTPUT ✓
+//  - Equip Binding → border TIPIS 6 sisi berwarna (bukan hollow):
+//      input  = ungu muda setengah tua, output = kuning muda setengah oranye.
+//  - Kursor dekat → menebal; menjauh → tipis; klik kiri → PERMANEN.
+//  - Unequip → semua border hilang; equip lagi → tipis lagi (state direset).
+//  - Klik input lalu output → border hilang, kabel gelombang beranimasi
+//    input→output muncul (warna ujung mengikuti warna border peran).
+//  - Saklar ON → bohlam menyala; OFF → mati.
+// Modul ini TIDAK menyentuh state React; app cukup memanggil enable/disable/
+// click/hover/toggleSwitch/update.
+// ══════════════════════════════════════════════════════════════════════════
+
+import { makeBindingWire, updateWireEnds, WIRE_CELL } from './bindingWire.js';
+import { getAuraMaterialFor } from './blockTint.js';
+
+export const BIND_ROLE_INPUT = 'input';
+export const BIND_ROLE_OUTPUT = 'output';
+// PERAN GANDA (perintah pemilik 2026-11-29): Logic Gate & Delay punya DUA
+// peran dalam satu tubuh — bisa jadi input DAN output tergantung konteks
+// rangkaian. Aturan "ILEGAL" (INPUT→INPUT / OUTPUT→OUTPUT) TIDAK PERNAH
+// berlaku untuk mereka; arah sambungan ditentukan oleh lawan pasangannya.
+export const BIND_ROLE_BOTH = 'both';
+
+// Warna border (kontrak 258.3): ungu muda setengah tua & kuning muda setengah oranye
+export const BIND_COLOR_INPUT = 0x8a5fb0;
+export const BIND_COLOR_OUTPUT = 0xd8a83f;
+
+// Peran per slug NSI. Tambah di sini saat item mechanical baru dirilis.
+// Logic Gate & Delay masuk ke DUAL_ROLE_SLUGS (bukan di sini) saat dirilis.
+const ROLE_BY_SLUG = {
+  switch: BIND_ROLE_INPUT,
+  light_bulb: BIND_ROLE_OUTPUT,
+};
+
+// Daftar slug NSI BERPERAN GANDA. Diisi saat NSI-nya dirilis, contoh:
+//   'logic_gate', 'delay'
+export const DUAL_ROLE_SLUGS = new Set([]);
+
+// Istilah pemilik (konsisten dgn "transparannya 0 = padat" pada dudukan):
+// "transparansi 35%" (revisi pemilik 2026-11-29) = 35% TEMBUS PANDANG ⇒ opacity 0,65.
+const WALL_OPACITY = 0.65;
+// Warna bohlam saat ON (dipakai applyOutput). WAJIB ada — sempat terhapus saat
+// refactor border dan menyebabkan ReferenceError tertelan try/catch app
+// (gejala: sinyal true tapi bohlam tetap mati).
+const BULB_ON_COLOR = 0xfff0c8;
+
+function slugOf(block) {
+  const ud = block && block.userData;
+  return ud ? (ud.blockSlug || ud.slug || '') : '';
+}
+
+export function isDualRoleBlock(block) {
+  return DUAL_ROLE_SLUGS.has(slugOf(block));
+}
+
+export function bindRoleOf(block) {
+  const slug = slugOf(block);
+  if (DUAL_ROLE_SLUGS.has(slug)) return BIND_ROLE_BOTH;
+  return ROLE_BY_SLUG[slug] || null;
+}
+
+function localBox(THREE, block) {
+  const g = block.geometry;
+  if (!g) return null;
+  if (!g.boundingBox) g.computeBoundingBox();
+  return g.boundingBox;
+}
+
+/** DINDING 6 SISI transparan — HANYA muncul setelah item DIKLIK (revisi pemilik). */
+function makeWallBox(THREE, size, color) {
+  const geo = new THREE.BoxGeometry(size.x * 1.03 + 0.02, size.y * 1.03 + 0.02, size.z * 1.03 + 0.02);
+  const mat = new THREE.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity: WALL_OPACITY,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.userData.isBindingBorder = true;
+  mesh.userData.isBindingBorderMesh = true;
+  mesh.userData.isBindingWall = true;
+  mesh.renderOrder = 2;
+  return mesh;
+}
+
+/** KERANGKA 12 rusuk (kondisi BELUM diklik / idle). */
+function makeFrame(THREE, size, color, r) {
+  const hx = size.x / 2 + 0.012, hy = size.y / 2 + 0.012, hz = size.z / 2 + 0.012;
+  const c = [
+    new THREE.Vector3(-hx, -hy, -hz), new THREE.Vector3(hx, -hy, -hz),
+    new THREE.Vector3(hx, -hy, hz), new THREE.Vector3(-hx, -hy, hz),
+    new THREE.Vector3(-hx, hy, -hz), new THREE.Vector3(hx, hy, -hz),
+    new THREE.Vector3(hx, hy, hz), new THREE.Vector3(-hx, hy, hz),
+  ];
+  const E = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
+  const grp = new THREE.Group();
+  const mat = new THREE.MeshBasicMaterial({ color, toneMapped: false });
+  const up = new THREE.Vector3(0, 1, 0);
+  for (const [i, j] of E) {
+    const a = c[i], b = c[j];
+    const dir = new THREE.Vector3().subVectors(b, a);
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, dir.length(), 6, 1, false), mat);
+    m.position.copy(a).addScaledVector(dir, 0.5);
+    m.quaternion.setFromUnitVectors(up, dir.clone().normalize());
+    m.userData.isBindingBorderMesh = true;
+    grp.add(m);
+  }
+  grp.userData.isBindingBorder = true;
+  grp.userData.isBindingFrame = true;
+  return grp;
+}
+
+export function createBindingSystem(THREE, opts = {}) {
+  const scene = opts.scene;
+  const getBlocks = opts.getBlocks || (() => []);
+  const toast = opts.toast || (() => {});
+  const MAX_DIST = opts.maxDistance ?? 40;
+
+  let enabled = false;
+  let hovered = null;      // block
+  let pending = null;      // block terpilih pertama (kompatibilitas)
+  // MULTI-SELECT (perintah pemilik 2026-11-29): tahan SHIFT lalu klik beberapa
+  // NSI berperan SAMA → semuanya masuk daftar pilihan; klik satu NSI berperan
+  // LAWAN → SEMUA pasangan langsung tersambung. Tanpa SHIFT tetap perilaku
+  // lama: satu pilihan, dan sesama peran DILARANG.
+  let pendingSel = [];     // daftar block terpilih (peran seragam)
+  const items = new Map(); // block.uuid -> { role, box }
+  const signals = new Map(); // input.uuid -> status saklar TERAKHIR (true/false)
+  const outputs = new Map(); // output.uuid -> block (untuk bersihkan PointLight)
+  const wires = [];        // { from, to, mesh, inputId, outputId }
+  // ATURAN MUTLAK (permintaan pemilik 2026-11-29): kabel koneksi HANYA boleh
+  // terlihat saat tool Binding di-equip. Saat user melepas tool, seluruh kabel
+  // disembunyikan sementara TANPA menghapus datanya; saat tool dipasang lagi
+  // semua kabel muncul kembali. Data koneksi tetap utuh (tidak dihapus).
+
+  // ── BORDER ────────────────────────────────────────────────────────────
+  function addBorder(block, role) {
+    if (items.has(block.uuid)) return;
+    const bb = localBox(THREE, block);
+    if (!bb) return;
+    const size = bb.getSize(new THREE.Vector3());
+    const center = bb.getCenter(new THREE.Vector3());
+    const color = role === BIND_ROLE_INPUT ? BIND_COLOR_INPUT : BIND_COLOR_OUTPUT;
+    const wall = makeWallBox(THREE, size, color);
+    wall.position.copy(center);
+    wall.visible = false;                 // dinding HANYA setelah diklik
+    const thin = makeFrame(THREE, size, color, 0.006);
+    const thick = makeFrame(THREE, size, color, 0.013);
+    thin.position.copy(center);
+    thick.position.copy(center);
+    thick.visible = false;
+    block.add(wall); block.add(thin); block.add(thick);
+    items.set(block.uuid, { role, wall, thin, thick });
+  }
+
+  /** Atur tampilan 1 item: idle=kerangka tipis, hover=kerangka tebal, klik=dinding 6 sisi. */
+  function refreshVisual(block) {
+    const it = items.get(block && block.uuid);
+    if (!it) return;
+    const sel = pendingSel.indexOf(block) >= 0;   // multi-select: semua terpilih menyala
+    const hov = block === hovered;
+    if (it.wall) it.wall.visible = sel;
+    if (it.thin) it.thin.visible = !sel && !hov;
+    if (it.thick) it.thick.visible = sel || hov;   // terpilih = kerangka tebal + dinding
+  }
+
+  function removeBorders() {
+    for (const [, it] of items) {
+      for (const g of [it.wall, it.thin, it.thick]) {
+        if (!g) continue;
+        g.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+        if (g.parent) g.parent.remove(g);
+      }
+    }
+    items.clear();
+    hovered = null;
+    pending = null;
+    pendingSel = [];
+  }
+
+  /** Hapus border SATU item (dipakai setelah koneksi terbentuk). */
+  function removeItem(block) {
+    const it = items.get(block.uuid);
+    if (!it) return;
+    for (const g of [it.wall, it.thin, it.thick]) {
+      if (!g) continue;
+      g.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+      if (g.parent) g.parent.remove(g);
+    }
+    items.delete(block.uuid);
+  }
+
+  function refreshBorders() {
+    for (const b of getBlocks()) {
+      const role = bindRoleOf(b);
+      if (role) addBorder(b, role);
+    }
+  }
+
+  // ── ENABLE / DISABLE ──────────────────────────────────────────────────
+  function setWiresVisible(v) {
+    for (const w of wires) {
+      if (w.mesh) w.mesh.visible = v;
+    }
+  }
+
+  function enable() {
+    if (enabled) return;
+    enabled = true;
+    hovered = null;
+    pending = null;
+    pendingSel = [];
+    refreshBorders();
+    // Semua koneksi lama langsung tampil lagi (data tidak pernah dihapus).
+    setWiresVisible(true);
+  }
+
+  function disable() {
+    enabled = false;
+    removeBorders();
+    // Sembunyikan kabel, JANGAN hapus: sambungan tetap tersimpan.
+    setWiresVisible(false);
+  }
+
+  // ── HOVER ─────────────────────────────────────────────────────────────
+  function hover(block) {
+    if (!enabled) return;
+    const prev = hovered;
+    hovered = null;
+    if (!block || !bindRoleOf(block)) {
+      if (prev) refreshVisual(prev);
+      return;
+    }
+    hovered = block;
+    if (prev && prev !== block) refreshVisual(prev);
+    refreshVisual(block);
+  }
+
+  // ── TITIK JANGKAR (permukaan bbox dunia menuju lawan) ─────────────────
+  // ⚠️ BUGFIX 2026-11-29 (laporan pemilik): "sambungan kabel tidak tepat masuk
+  // ke tubuh bohlam, malah ada jarak — area cahaya dianggap tubuh bohlam".
+  // Penyebab: `Box3().setFromObject(block)` menghitung SELURUH ANAK mesh,
+  // termasuk AURA sprite (3,2× lebar kaca) dan bola filamen. Akibatnya ujung
+  // kabel berhenti di tepi area cahaya, bukan di permukaan kaca bohlam.
+  // Sekarang bbox dihitung dari GEOMETRI BLOK SAJA (+ matrixWorld), tanpa anak.
+  function bodyBox(block) {
+    const g = block && block.geometry;
+    if (!g || !g.boundingBox && !g.attributes) {
+      return new THREE.Box3().setFromObject(block);
+    }
+    if (!g.boundingBox) g.computeBoundingBox();
+    if (!g.boundingBox) return new THREE.Box3().setFromObject(block);
+    block.updateWorldMatrix(true, false);
+    return g.boundingBox.clone().applyMatrix4(block.matrixWorld);
+  }
+
+  function anchor(block, toward) {
+    const box = bodyBox(block);
+    const c = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    const dir = new THREE.Vector3().subVectors(toward, c);
+    const ax = Math.abs(dir.x), ay = Math.abs(dir.y), az = Math.abs(dir.z);
+    const p = c.clone();
+    // 0.50 = tepat di permukaan tubuh (0.55 menyisakan celah 5%).
+    if (ax >= ay && ax >= az) p.x += Math.sign(dir.x || 1) * size.x * 0.50;
+    else if (ay >= ax && ay >= az) p.y += Math.sign(dir.y || 1) * size.y * 0.50;
+    else p.z += Math.sign(dir.z || 1) * size.z * 0.50;
+    return p;
+  }
+
+  // ── KONEKSI ───────────────────────────────────────────────────────────
+  // BUGFIX 2026-11-29 (laporan pemilik): "ujung kabel tidak tepat masuk ke
+  // tubuh bohlam, ada jarak". Terukur: ujung kurva SUDAH di permukaan bbox,
+  // tapi blob elips TERLIHAT terakhir berhenti ± ½ sel (0,0975 blok) sebelum
+  // ujung → tampak celah. Solusi: tarik kedua ujung MASUK ke dalam tubuh
+  // sejauh ½ sel, sehingga elips terakhir menempel/menembus permukaan.
+  const WIRE_INSET = WIRE_CELL * 0.5;
+
+  function insetEnds(from, to) {
+    const d = from.distanceTo(to);
+    if (!(d > 1e-4)) return;
+    const ext = Math.min(WIRE_INSET, d * 0.35);
+    // ARAH: 'from' masuk ke tubuh INPUT (menjauh dari to), 'to' masuk ke
+    // tubuh OUTPUT (menjauh dari from). Sempat terbalik → kabel makin jauh.
+    const dir = new THREE.Vector3().subVectors(to, from).normalize();
+    from.addScaledVector(dir, -ext);
+    to.addScaledVector(dir, ext);
+  }
+
+  function startWire(input, output) {
+    const ip = new THREE.Vector3(); input.getWorldPosition(ip);
+    const op = new THREE.Vector3(); output.getWorldPosition(op);
+    const from = anchor(input, op);
+    const to = anchor(output, ip);
+    insetEnds(from, to);
+    const mesh = makeBindingWire(THREE, from, to, { radius: 0.05, sag: 0.42, repeat: 2 });
+    mesh.visible = enabled;   // kabel baru ikut aturan: hanya tampil saat tool aktif
+    scene.add(mesh);
+    const rec = { from: input, to: output, mesh, inputId: input.uuid, outputId: output.uuid };
+    wires.push(rec);
+    return rec;
+  }
+
+  /** Status gabungan output: OR dari SEMUA input yang terhubung (kontrak logika). */
+  function outputOnFor(outputId) {
+    for (const w of wires) {
+      if (w.outputId === outputId && signals.get(w.inputId)) return true;
+    }
+    return false;
+  }
+
+  /** Warna cat output (bulb) — dibaca dari material.userData.paintColor. */
+  function paintedColorOf(block) {
+    if (!block) return null;
+    const mats = Array.isArray(block.material) ? block.material : [block.material];
+    for (let i = 0; i < mats.length; i++) {
+      const m = mats[i];
+      const hex = m && m.userData && m.userData.paintColor;
+      if (hex) return hex;
+    }
+    return null;
+  }
+
+  function applyOutput(block, on) {
+    // ── ATURAN (laporan pemilik 2026-11-29): MATERIAL BOHLAM TIDAK DISENTUH ──
+    // Bug "tiba-tiba jadi transparan lalu normal" berasal dari mutasi material
+    // (color/opacity/transparent). Sekarang ON/OFF hanya lewat:
+    //   1) glow shell aditif (anak block, ikut terhapus bersama block),
+    //   2) PointLight (didaftarkan ke `outputs` agar bisa dibersihkan).
+    // Material asli 100% tidak diubah → transparansi konstan.
+    //
+    // WARNA CAHAYA (permintaan pemilik 2026-11-29): kalau bohlam SUDAH DICAT,
+    // cahayanya WAJIB ikut warna cat itu — bukan selalu kuning hangat. Hex cat
+    // diambil dari material.userData.paintColor (disimpan tool Paint).
+    const pc = paintedColorOf(block);
+    // Bbox dipakai bareng oleh filamen, aura, dan ukuran halo.
+    const g = block.geometry;
+    if (g && !g.boundingBox) g.computeBoundingBox();
+    const bb = g && g.boundingBox ? g.boundingBox : null;
+    const size = bb ? bb.getSize(new THREE.Vector3()) : new THREE.Vector3(0.3, 0.45, 0.3);
+    const center = bb ? bb.getCenter(new THREE.Vector3()) : new THREE.Vector3();
+    const topY = bb ? bb.max.y : 0.225;
+
+    let glow = block.userData.__bindGlow;
+    if (!glow) {
+      // INDIKATOR NYALA di DALAM kepala bohlam (revisi pemilik 2026-11-29).
+      // Ini aman sekarang karena kaca memakai depthWrite:true — sebelumnya
+      // filamen dalam bisa muncul/hilang menurut sudut (artefak urutan blend).
+      // Revisi 2026-11-29 (permintaan pemilik: "kurang terang"): bola filamen
+      // diperbesar 0,16 → 0,26 lebar kaca supaya nyala terlihat jelas.
+      const r = Math.max(0.02, Math.min(size.x, size.z) * 0.26);
+      glow = new THREE.Mesh(
+        new THREE.SphereGeometry(r, 18, 14),
+        new THREE.MeshBasicMaterial({ color: 0xfff3c4, toneMapped: false, fog: false })
+      );
+      // pusat bola kaca ≈ 33% dari atas bbox
+      glow.position.set(center.x, topY - size.y * 0.33, center.z);
+      glow.visible = false;
+      glow.renderOrder = 4;
+      glow.userData.isBindGlow = true;
+      block.add(glow);
+      block.userData.__bindGlow = glow;
+    }
+    // Filamen + PointLight mengikuti warna cat (default: kuning hangat).
+    if (glow.material && glow.material.color) glow.material.color.set(pc || 0xfff3c4);
+    glow.visible = !!on;
+
+    // ── AURA CAHAYA (permintaan pemilik 2026-11-29: "pancaran cahaya di
+    // sekitarnya masih lemah") ──
+    // Sprite additif radial di sekeliling bohlam. Hanya tampil saat ON,
+    // warnanya ikut warna cat, dan TIDAK menyentuh material bohlam sama
+    // sekali (material kaca tetap utuh → tidak ada bug transparansi).
+    let aura = block.userData.__bindAura;
+    if (!aura) {
+      aura = new THREE.Sprite(getAuraMaterialFor(THREE, pc || '#fff3c4'));
+      aura.position.set(center.x, topY - size.y * 0.33, center.z);
+      // 2,7× lebar kaca (tahap 2 penurunan 2026-11-29: 3,2× → 2,9× → 2,7×).
+      aura.scale.setScalar(Math.max(size.x, size.z) * 2.7);
+      // renderOrder 1 = DI BELAKANG kabel (kabel renderOrder 3). Sebelumnya 5
+      // membuat halo menutupi ujung kabel → pemilik melihat "celah" padahal
+      // kabelnya sudah masuk ke tubuh bohlam.
+      aura.renderOrder = 1;
+      aura.userData.isBindAura = true;
+      block.add(aura);
+      block.userData.__bindAura = aura;
+    }
+    try { aura.material = getAuraMaterialFor(THREE, pc || '#fff3c4'); } catch (e) {}
+    aura.scale.setScalar(Math.max(size.x, size.z) * 2.7);
+    aura.visible = !!on;
+
+    let l = block.userData.__bindLight;
+    if (!l) {
+      // Intensitas 4 → 9 & jangkauan 6 → 9 (permintaan pemilik: pancaran
+      // sekitar kurang terasa). Warna tetap ikut warna cat.
+      l = new THREE.PointLight(0xffd9a0, 0, 9, 2);
+      scene.add(l);
+      block.userData.__bindLight = l;
+      outputs.set(block.uuid, block);
+    }
+    l.color.set(pc || 0xffd9a0);
+    const wp = new THREE.Vector3();
+    block.getWorldPosition(wp);
+    // FIX (laporan pemilik 2026-11-29): cahaya JANGAN di dalam bola kaca —
+    // specular dari dalam membuat kaca tampak berubah transparan menurut
+    // sudut kamera. Tempatkan 0,05 unit DI ATAS bohlam.
+    l.position.copy(wp).add(new THREE.Vector3(0, 0.05, 0));
+    l.intensity = on ? 6 : 0;   // tahap 2 penurunan (2026-11-29): 9 → 7 → 6
+  }
+
+  /** Paksa semua output menghitung ulang status + WARNA CAHAYA.
+   *  Dipakai app setelah paint: bohlam yang sudah menyala langsung berubah
+   *  warna cahayanya tanpa perlu dimatikan-nyalakan dulu.
+   *  ⚠️ FIX 2026-11-29: output yang kabelnya BARU DIPUTUS tidak lagi muncul di
+   *  `wires`, jadi harus tetap dikunjungi lewat daftar `outputs` — kalau tidak,
+   *  lampunya tetap menyala setelah sambungan diputus. */
+  function refreshOutputs() {
+    const outs = new Map();
+    for (const w of wires) {
+      if (!outs.has(w.outputId)) outs.set(w.outputId, w.to);
+    }
+    for (const [id, blk] of outputs) {
+      if (!outs.has(id)) outs.set(id, blk);
+    }
+    for (const [outId, outBlock] of outs) applyOutput(outBlock, outputOnFor(outId));
+  }
+
+  /** Teruskan status sinyal EKSPLISIT dari app (bukan dari sw.on yang tak pernah diubah). */
+  function setSignal(inputBlock, on) {
+    signals.set(inputBlock.uuid, !!on);
+    // LOGIKA GABUNGAN: sebuah output menyala bila MINIMAL SATU input-nya ON
+    // (OR). Sebelum fix: toggle tiap saklar menimpa output → 2 saklar ke 1
+    // bohlam membuat bohlam ikut mati walau saklar lain masih ON.
+    const outs = new Map();
+    for (const w of wires) {
+      if (!outs.has(w.outputId)) outs.set(w.outputId, w.to);
+    }
+    for (const [outId, outBlock] of outs) applyOutput(outBlock, outputOnFor(outId));
+  }
+
+  function signalOf(inputBlock) {
+    return !!signals.get(inputBlock.uuid);
+  }
+
+  function isConnectedInput(block) {
+    if (!block || bindRoleOf(block) !== BIND_ROLE_INPUT) return false;
+    return wires.some(w => w.inputId === block.uuid);
+  }
+
+  /** Toggle memakai state internal sistem (fallback bila app tidak kirim state). */
+  function toggleSwitch(block) {
+    setSignal(block, !signalOf(block));
+  }
+
+  /** Hapus kabel berdasarkan pasangan input/output (dipakai toggle putus). */
+  function removeWireByPair(inputId, outputId) {
+    for (let i = wires.length - 1; i >= 0; i--) {
+      const w = wires[i];
+      if (w.inputId === inputId && w.outputId === outputId) {
+        if (w.mesh.parent) w.mesh.parent.remove(w.mesh);
+        if (w.mesh.geometry) w.mesh.geometry.dispose();
+        if (w.mesh.material) {
+          const mats = Array.isArray(w.mesh.material) ? w.mesh.material : [w.mesh.material];
+          for (const m of mats) { if (m.map) m.map.dispose(); m.dispose(); }
+        }
+        wires.splice(i, 1);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // ── KLIK ──────────────────────────────────────────────────────────────
+  function click(block, opts) {
+    if (!enabled) return { ok: false, reason: 'disabled' };
+    const shift = !!(opts && opts.shift);
+    const role = bindRoleOf(block);
+    if (!role) {
+      toast.warning('Item ini bukan NSI mechanical (tidak punya peran input/output).');
+      return { ok: false, reason: 'no-role' };
+    }
+    const clearSel = () => {
+      const prev = pendingSel.slice();
+      pendingSel = [];
+      pending = null;
+      prev.forEach(b => refreshVisual(b));
+    };
+    const roleLabel = (r) => (r === BIND_ROLE_INPUT ? 'INPUT'
+      : (r === BIND_ROLE_OUTPUT ? 'OUTPUT' : 'PERAN GANDA'));
+
+    // ── Pilih pertama: INPUT maupun OUTPUT sama-sama boleh (revisi pemilik
+    //    2026-11-29: output→input tetap bisa disambung, sistem yang
+    //    mengoreksi arahnya menjadi INPUT → OUTPUT). ──
+    if (!pendingSel.length) {
+      pendingSel = [block];
+      pending = block;
+      refreshVisual(block);      // klik → DINDING 6 sisi transparan muncul
+      if (role === BIND_ROLE_BOTH) {
+        toast.success('Item BERPERAN GANDA terpilih (bisa jadi INPUT atau OUTPUT). Klik item lawan untuk menyambung.');
+        return { ok: true, step: 'both-selected' };
+      }
+      if (role === BIND_ROLE_INPUT) {
+        toast.success('INPUT terpilih. Klik OUTPUT (contoh: Light Bulb). Tahan SHIFT untuk pilih banyak INPUT.');
+        return { ok: true, step: 'input-selected' };
+      }
+      toast.success('OUTPUT terpilih. Klik INPUT — arah dikoreksi otomatis. Tahan SHIFT untuk pilih banyak OUTPUT.');
+      return { ok: true, step: 'output-selected' };
+    }
+
+    // Klik item yang SUDAH terpilih
+    if (pendingSel.indexOf(block) >= 0) {
+      if (shift && pendingSel.length > 1) {
+        // SHIFT + klik item terpilih = keluarkan dari daftar pilihan
+        pendingSel = pendingSel.filter(b => b !== block);
+        pending = pendingSel[0] || null;
+        refreshVisual(block);
+        toast('Dikeluarkan dari pilihan (SHIFT+klik).');
+        return { ok: true, step: 'deselected-one' };
+      }
+      clearSel();
+      refreshVisual(block);
+      toast('Pilihan dibatalkan.');
+      return { ok: true, step: 'cancelled' };
+    }
+
+    const pendingRole = bindRoleOf(pendingSel[0]);
+
+    // ── PERAN SAMA ────────────────────────────────────────────────────────
+    // PERAN GANDA (BAB 277): dua item peran ganda TIDAK PERNAH ilegal —
+    // mereka boleh saling menyambung; arah ditentukan konteks (yang dipilih
+    // lebih dulu = INPUT). Aturan "ilegal" hanya untuk INPUT/OUTPUT murni.
+    if (pendingRole === role && role !== BIND_ROLE_BOTH) {
+      // SHIFT = MULTI-SELECT (perintah pemilik 2026-11-29): boleh menumpuk
+      // banyak INPUT atau banyak OUTPUT, lalu disambungkan sekaligus.
+      if (shift) {
+        pendingSel.push(block);
+        pending = pendingSel[0];
+        refreshVisual(block);
+        const n = pendingSel.length;
+        toast.success(n + ' ' + roleLabel(role) +
+          ' terpilih. Klik satu ' + (role === BIND_ROLE_INPUT ? 'OUTPUT' : 'INPUT') +
+          ' untuk menyambungkan SEMUANYA.');
+        return { ok: true, step: 'multi-select', count: n };
+      }
+      // TANPA SHIFT: sesama peran tetap ILLEGAL (kontrak BAB 259).
+      if (role === BIND_ROLE_INPUT) {
+        toast.error('DILARANG: INPUT → INPUT. Tahan SHIFT untuk memilih BANYAK INPUT sekaligus.');
+        return { ok: false, reason: 'input-input' };
+      }
+      toast.error('DILARANG: OUTPUT → OUTPUT. Tahan SHIFT untuk memilih BANYAK OUTPUT sekaligus.');
+      return { ok: false, reason: 'output-output' };
+    }
+
+    // ── PERAN LAWAN → SAMBUNGKAN (satu atau SEMUA pilihan) ────────────────
+    // Arah FAKTA selalu INPUT → OUTPUT (kontrak 258.2). Bila yang dipilih
+    // lebih dulu OUTPUT, sistem mengoreksi (bukan menolak).
+    //
+    // PERAN GANDA (BAB 277): Logic Gate & Delay bisa jadi INPUT maupun OUTPUT.
+    // Untuk pasangan yang melibatkan item peran ganda, arah ditentukan oleh
+    // lawannya; dua item peran ganda → yang dipilih lebih dulu = input.
+    const resolvePair = (a, b) => {
+      const ra = bindRoleOf(a);
+      const rb = bindRoleOf(b);
+      if (ra === BIND_ROLE_BOTH && rb === BIND_ROLE_BOTH) return { inp: a, out: b, dual: true };
+      if (ra === BIND_ROLE_BOTH) return rb === BIND_ROLE_INPUT ? { inp: b, out: a, dual: true } : { inp: a, out: b, dual: true };
+      if (rb === BIND_ROLE_BOTH) return ra === BIND_ROLE_INPUT ? { inp: a, out: b, dual: true } : { inp: b, out: a, dual: true };
+      return ra === BIND_ROLE_INPUT ? { inp: a, out: b, dual: false } : { inp: b, out: a, dual: false };
+    };
+    const firstPair = resolvePair(pendingSel[0], block);
+    const corrected = !firstPair.dual && pendingRole !== BIND_ROLE_INPUT;
+    const group = pendingSel.slice();
+
+    // Pasangan yang sudah ada vs yang masih perlu dibuat.
+    const pairs = group.map(b => resolvePair(b, block));
+    const existsFlags = pairs.map(p => wires.some(w => w.inputId === p.inp.uuid && w.outputId === p.out.uuid));
+    const missingCount = existsFlags.filter(f => !f).length;
+
+    // ── PUTUS MASSAL (perintah pemilik 2026-11-29) ────────────────────────
+    // Logika: kalau SELURUH item yang dipilih SUDAH tersambung ke target yang
+    // diklik, maka klik itu berarti MEMUTUS semuanya (bukan menambah).
+    // Ini kebalikan dari "sebagian sudah, sebagian belum" — yang tetap
+    // menyambungkan yang belum (dan melewati yang sudah).
+    if (group.length > 1 && missingCount === 0) {
+      let removed = 0;
+      for (let i = 0; i < pairs.length; i++) {
+        if (!existsFlags[i]) continue;
+        if (removeWireByPair(pairs[i].inp.uuid, pairs[i].out.uuid)) removed++;
+      }
+      clearSel();
+      hovered = null;
+      group.forEach(b => refreshVisual(b));
+      refreshVisual(block);
+      refreshOutputs();   // output yang ditinggal input-nya harus ikut padam
+      toast.success(removed + ' koneksi DIPUTUS sekaligus (semua pilihan sudah tersambung ke target itu).');
+      return { ok: true, step: 'disconnected-multi', count: removed };
+    }
+
+    // TOGGLE PUTUS hanya untuk pemilihan TUNGGAL tanpa SHIFT (perilaku lama):
+    // klik ulang pasangan yang sama = putus koneksi (BAB 261).
+    if (group.length === 1 && !shift) {
+      const inp = firstPair.inp;
+      const outB = firstPair.out;
+      if (removeWireByPair(inp.uuid, outB.uuid)) {
+        clearSel();
+        hovered = null;
+        for (const b of [inp, outB]) refreshVisual(b);
+        refreshOutputs();
+        toast.success('Koneksi DIPUTUS (klik ulang pasangan yang sama).');
+        return { ok: true, step: 'disconnected' };
+      }
+    }
+
+    let connected = 0;
+    let skipped = 0;
+    for (let i = 0; i < group.length; i++) {
+      if (existsFlags[i]) { skipped++; continue; }
+      const pair = pairs[i];
+      startWire(pair.inp, pair.out);
+      applyOutput(pair.out, outputOnFor(pair.out.uuid));   // input ON → output ikut nyala
+      connected++;
+    }
+
+    clearSel();
+    hovered = null;
+    for (const b of group) refreshVisual(b);
+    refreshVisual(block);
+
+    if (connected === 0 && skipped > 0) {
+      toast('Pasangan ini sudah tersambung — tidak ada yang ditambahkan.');
+      return { ok: true, step: 'already-connected', skipped };
+    }
+    if (group.length > 1) {
+      toast.success(connected + ' sambungan dibuat sekaligus' +
+        (skipped ? ' (' + skipped + ' dilewati karena sudah ada)' : '') + '.');
+      return { ok: true, step: 'connected-multi', count: connected, skipped, corrected };
+    }
+    if (corrected) {
+      toast.success('Arah DIKOREKSI otomatis: OUTPUT → INPUT menjadi INPUT → OUTPUT.');
+    } else {
+      toast.success('Tersambung: INPUT → OUTPUT. Tekan saklar untuk menyalakan.');
+    }
+    return { ok: true, step: 'connected', corrected };
+  }
+
+  // ── SELECT BOX (perintah pemilik 2026-11-29) ───────────────────────────
+  // Semua helper di bawah dipakai app saat marquee (drag) pada tool Binding.
+  function setPendingSelection(list) {
+    const prev = pendingSel.slice();
+    pendingSel = list.slice();
+    pending = pendingSel[0] || null;
+    prev.forEach(b => refreshVisual(b));
+    pendingSel.forEach(b => refreshVisual(b));
+  }
+
+  /** Analisis hasil SELECT BOX. Bila isinya CAMPURAN input+output, sistem
+   *  TIDAK memilih apa pun — app wajib menampilkan guard (pilihan user).
+   *  CATATAN (BAB 276): pengecualian campuran HANYA untuk Logic Gate & Delay
+   *  (belum dirilis). Light Bulb = OUTPUT biasa → campur Switch+Bulb TETAP
+   *  ilegal dan WAJIB memicu guard. */
+  function selectFromBox(blocks) {
+    const list = (blocks || []).filter(b => bindRoleOf(b));
+    if (!list.length) return { ok: false, reason: 'empty' };
+    const ins = list.filter(b => bindRoleOf(b) === BIND_ROLE_INPUT);
+    const outs = list.filter(b => bindRoleOf(b) === BIND_ROLE_OUTPUT);
+    const duals = list.filter(b => bindRoleOf(b) === BIND_ROLE_BOTH);
+    // Campuran HANYA dihitung dari peran MURNI. Item peran ganda (Logic Gate
+    // / Delay) tidak pernah membuat kotak jadi ilegal — mereka boleh ikut
+    // pilihan peran mana pun (BAB 277).
+    if (ins.length && outs.length) {
+      // Campuran: bersihkan pilihan (tidak memihak), app menampilkan guard.
+      setPendingSelection([]);
+      return { ok: false, reason: 'mixed', inputs: ins.length, outputs: outs.length, duals: duals.length, blocks: list };
+    }
+    const role = ins.length ? BIND_ROLE_INPUT : (outs.length ? BIND_ROLE_OUTPUT : BIND_ROLE_BOTH);
+    setPendingSelection(list);
+    return { ok: true, role, count: list.length };
+  }
+
+  /** Terapkan hanya SATU peran dari hasil box (dipilih sendiri oleh user
+   *  lewat guard). Sistem tidak pernah memaksa peran.
+   *  Item PERAN GANDA selalu ikut: mereka bisa berperan sebagai input maupun
+   *  output, jadi tidak pernah dikeluarkan oleh filter peran (BAB 277). */
+  function selectRoleFromBox(role, blocks) {
+    const list = (blocks || []).filter(b => {
+      const r = bindRoleOf(b);
+      return r === role || r === BIND_ROLE_BOTH;
+    });
+    if (!list.length) return { ok: false, reason: 'empty-role' };
+    setPendingSelection(list);
+    return { ok: true, role, count: list.length };
+  }
+
+  function clearPendingSelection() {
+    setPendingSelection([]);
+  }
+
+  /** HAPUS SEMUA BINDING (perintah pemilik 2026-11-29): buang seluruh kabel
+   *  koneksi + sinyal tersimpan, kosongkan pilihan, lalu padamkan semua
+   *  output. Border item TIDAK dihapus (item tetap bisa dipilih lagi). */
+  function clearAllBindings() {
+    const n = wires.length;
+    resetWires();
+    signals.clear();
+    pendingSel = [];
+    pending = null;
+    hovered = null;
+    refreshOutputs();
+    return n;
+  }
+
+  function selectionInfo() {
+    const roles = { input: 0, output: 0, both: 0 };
+    pendingSel.forEach(b => { const r = bindRoleOf(b); if (r) roles[r]++; });
+    return { count: pendingSel.length, roles };
+  }
+
+  // ── UPDATE per frame ──────────────────────────────────────────────────
+  /** Sinkronkan state dengan scene: buang kabel/border milik item yang hilang. */
+  function reconcile() {
+    const live = new Set();
+    for (const b of getBlocks()) live.add(b.uuid);
+    for (let i = wires.length - 1; i >= 0; i--) {
+      const w = wires[i];
+      if (!live.has(w.inputId) || !live.has(w.outputId)) {
+        if (w.mesh.parent) w.mesh.parent.remove(w.mesh);
+        if (w.mesh.geometry) w.mesh.geometry.dispose();
+        wires.splice(i, 1);
+      }
+    }
+    for (const id of Array.from(items.keys())) {
+      if (!live.has(id)) items.delete(id);
+    }
+    if (pending && !live.has(pending.uuid)) pending = null;
+    // Buang item terpilih yang sudah dihapus dari scene (multi-select).
+    if (pendingSel.length) {
+      pendingSel = pendingSel.filter(b => live.has(b.uuid));
+      pending = pendingSel[0] || null;
+    }
+    if (hovered && !live.has(hovered.uuid)) hovered = null;
+    for (const id of Array.from(signals.keys())) {
+      if (!live.has(id)) signals.delete(id);
+    }
+    // Bersihkan PointLight + glow milik output yang sudah dihapus (anti leak).
+    for (const [id, blk] of Array.from(outputs)) {
+      if (!live.has(id)) {
+        if (blk.userData.__bindLight) scene.remove(blk.userData.__bindLight);
+        const gl = blk.userData.__bindGlow;
+        if (gl) { if (!gl.userData.__shareGeometry) gl.geometry.dispose(); gl.material.dispose(); }
+        outputs.delete(id);
+      }
+    }
+  }
+
+  const _tmpA = new THREE.Vector3();
+  const _tmpB = new THREE.Vector3();
+  let last = performance.now();
+
+  function update() {
+    const now = performance.now();
+    const dt = Math.min((now - last) / 1000, 0.05);
+    last = now;
+    // ── REKONSILIASI (laporan pemilik 2026-11-29): item yang DIHAPUS harus
+    //    ikut memutus kabel + border. Tanpa ini koneksi "hantu" tetap ada. ──
+    try { reconcile(); } catch (e) {}
+    if (!wires.length) return;
+    for (const w of wires) {
+      w.mesh.userData.animate(dt);
+      try {
+        w.from.getWorldPosition(_tmpA);
+        w.to.getWorldPosition(_tmpB);
+        const from = anchor(w.from, _tmpB);
+        const to = anchor(w.to, _tmpA);
+        insetEnds(from, to);
+        if (from.distanceToSquared(w.mesh.userData.__lastFrom || new THREE.Vector3(1e9, 0, 0)) > 1e-8) {
+          updateWireEnds(THREE, w.mesh, from, to, { radius: 0.05, sag: 0.42 });
+          w.mesh.userData.__lastFrom = from.clone();
+        }
+      } catch (e) { /* jangan ganggu render loop */ }
+    }
+  }
+
+  function dispose() {
+    disable();
+    for (const [id, blk] of Array.from(outputs)) {
+      if (blk.userData.__bindLight) scene.remove(blk.userData.__bindLight);
+      const gl = blk.userData.__bindGlow;
+      if (gl) { if (!gl.userData.__shareGeometry) gl.geometry.dispose(); gl.material.dispose(); if (gl.parent) gl.parent.remove(gl); }
+      outputs.delete(id);
+    }
+    for (const w of wires) {
+      if (w.mesh.parent) w.mesh.parent.remove(w.mesh);
+      if (w.mesh.geometry) w.mesh.geometry.dispose();
+    }
+    wires.length = 0;
+  }
+
+  /** KHUSUS UJI: bersihkan kabel tanpa membuang sistem (dipakai harness). */
+  function resetWires() {
+    for (const w of wires) {
+      if (w.mesh.parent) w.mesh.parent.remove(w.mesh);
+      if (w.mesh.geometry) w.mesh.geometry.dispose();
+    }
+    wires.length = 0;
+  }
+
+  return {
+    enable, disable, hover, click, toggleSwitch, setSignal, signalOf, isConnectedInput,
+    update, dispose, resetWires, refreshOutputs,
+    selectFromBox, selectRoleFromBox, clearPendingSelection, selectionInfo,
+    clearAllBindings,
+    get enabled() { return enabled; },
+    get wireCount() { return wires.length; },
+    get selectedInput() { return pending; },
+    // untuk pengujian terukur
+    __stats: () => ({ enabled, borders: items.size, wires: wires.length, hovered: hovered ? slugOf(hovered) : null }),
+  };
+}

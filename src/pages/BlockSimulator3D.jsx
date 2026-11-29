@@ -50,13 +50,15 @@ import { disposeCrystalResources } from '../utils/ballCenterDesign.js';
 import { BLOCK_LIBRARY, DEFAULT_BLOCK_SLUG, getBlockDef, getBlockTexture, getBlockIconPath, BLOCK_PLACEHOLDER, preloadBlockTextures, makeBlockMaterial, attachBlockGlow, detachBlockGlow, setGoldEnvRenderer } from '../utils/blockMaterials.js';
 // bab 248.4/248.5: urutan tampil NSI Level 3 WAJIB ikut nomor database (bukan urutan pengerjaan)
 import { nsiL3NoOfBlock } from '../utils/nsiL3Order.js';
+// bab 258 (Fase 1): sistem Binding NSI mechanical (input/output)
+import { createBindingSystem } from '../utils/nsiBinding.js';
 // bab 247: Locked Door (NSI L3 #1) — mekanik buka/tutup (FASE 2, perintah pemilik)
 import { attachLockedLeaf, getLockedLeaf, stepLockedLeaf, makeLockedDoorGeometry, LDR_OPEN_ANGLE } from '../utils/lockedDoor.js';
 // bab 248: Switch (NSI L3 #40) — rocker bertumpu TENGAH + klik-toggle
 // (perintah pemilik 2026-11-25: "harusnya di tengah", "harus bisa diklik",
 //  "defaultnya aslinya merah"). FASE 2 aktif.
 import {
-  NSI_SW_SLUG, attachSwitchParts, setSwitchIndicator, stepSwitch,
+  NSI_SW_SLUG, attachSwitchParts, setSwitchIndicator, stepSwitch, paintSwitchLever,
   SW_ON_TILT, SW_OFF_TILT, SW_BBOX,
 } from '../utils/nsiSwitch.js';
 // NSI (Non-Scalable Item) — 2026-10-04: geometri khusus (Wedge) + deteksi NSI.
@@ -636,6 +638,14 @@ export default function BlockSimulator3D({ setPage }) {
   const [selectBoxEnabled, setSelectBoxEnabled] = useState(true);
   const selectBoxRef = useRef(true);
   useEffect(() => { selectBoxRef.current = selectBoxEnabled; }, [selectBoxEnabled]);
+  // ── SECURITY GUARD SELECT BOX BINDING (perintah pemilik 2026-11-29) ──
+  // Kalau satu kotak select berisi INPUT + OUTPUT sekaligus, sistem TIDAK
+  // memilih apa pun. Guard menyodorkan pilihan: INPUT saja atau OUTPUT saja,
+  // lalu konfirmasi Ya/Tidak. Sistem tidak memaksa keinginan user.
+  const [bindGuard, setBindGuard] = useState(null);
+  // { stage: 'choose'|'confirm', role: 'input'|'output', blocks: [], inputs, outputs }
+  // Konfirmasi "Clear All Binding" (perintah pemilik 2026-11-29).
+  const [clearBindConfirm, setClearBindConfirm] = useState(false);
   const colorRef = useRef('#ffffff'); // sinkron default putih (currentColor)
   useEffect(() => { toolRef.current = tool; }, [tool]);
   // ── FIX (2026-10-01, FITUR KHUSUS PC): SHIFT = MULTI-SELECT MODE ──
@@ -1568,6 +1578,15 @@ export default function BlockSimulator3D({ setPage }) {
       setScaleModeModalVariant('onboarding');
       setShowScaleModeModal(true);
     }
+  }, [tool]);
+
+  // ── bab 258: EQUIP/UNEQUIP BINDING ─────────────────────────────────────
+  // Equip  → border tipis muncul di semua input/output (state hover di-reset).
+  // Unequip → SEMUA border hilang (kontrak 258.3). Kabel tetap (koneksi nyata).
+  useEffect(() => {
+    const b = threeRef.current && threeRef.current.binding;
+    if (!b) return;
+    if (tool === 'binding') b.enable(); else b.disable();
   }, [tool]);
 
   // Konfirmasi mode → simpan + toast kuning keemasan.
@@ -6473,8 +6492,12 @@ Now you can apply Displacement for detailed effect.`);
       || tool === 'clone' || tool === 'mirror';
     // FIX P (bab 63): 'property' juga memakai Select Box (tanpa gizmo) →
     // drag kiri = marquee kalau select box aktif, supaya konsisten.
+    // BINDING (2026-11-29): drag-marquee mengikuti kotak centang Select Box
+    // di panel tool Binding (panel sendiri di koordinat Color Settings).
     if ((inFamily5 || tool === 'property') && selectBoxEnabled) {
       s.controls.mouseButtons.LEFT = null;   // drag kiri = marquee
+    } else if (tool === 'binding' && selectBoxEnabled) {
+      s.controls.mouseButtons.LEFT = null;   // drag kiri = select box binding
     } else {
       s.controls.mouseButtons.LEFT = THREE.MOUSE.PAN; // drag kiri = kamera
     }
@@ -15720,7 +15743,8 @@ Now you can apply Displacement for detailed effect.`);
           setOpenSections(s => ({ ...s, build: true }));
           // Binding & Property masih coming soon — pakai toast warning
           if (toolName === 'binding') {
-            toast.warning('Tool "Binding" masih dalam tahap pengembangan — coming soon');
+            // bab 258: Binding AKTIF — equip/unequip seperti tool lain
+            toggleTool('binding');
           } else if (toolName === 'property') {
             // PHYSICS (2026-09-20): tool "property" TIDAK lagi coming soon —
             // sekarang membuka panel "Property Options" (Anchor/Collision/
@@ -15825,6 +15849,8 @@ Now you can apply Displacement for detailed effect.`);
     // Animation loop — render every frame + apply fly camera movement
     const animate = () => {
       threeRef.current.animationId = requestAnimationFrame(animate);
+      // bab 258: animasi kabel binding (scroll tekstur + ujung mengikuti block)
+      try { threeRef.current.binding && threeRef.current.binding.update(); } catch (e) {}
       // ── bab 182b: pulihkan warna ghost setelah 1 detik "di luar area".
       //    (merah → putih; kalau user spam klik, jadi merah-putih bergantian) ──
       try {
@@ -16491,6 +16517,15 @@ Now you can apply Displacement for detailed effect.`);
       ground, grid,
       symmetryPlane: null, // akan di-assign setelah plane dibuat
     };
+    // ══ bab 258: SISTEM BINDING (input/output mechanical) ══
+    // Dibuat sekali; border/kabel dikelola modul nsiBinding.js.
+    try {
+      threeRef.current.binding = createBindingSystem(THREE, {
+        scene,
+        getBlocks: () => threeRef.current.blocks || [],
+        toast,
+      });
+    } catch (e) { console.warn('binding system gagal init:', e); }
     // ══ bab 205: POOL CAHAYA TORCH — dibuat SEKALI, jumlah TETAP ══
     // ⚠️ Claude putaran 1 (WAJIB): menambah/mengurangi PointLight mengubah
     //    kunci shader → SEMUA material di-recompile → hitch tiap place/undo.
@@ -17277,11 +17312,34 @@ Now you can apply Displacement for detailed effect.`);
               on: false, angle: SW_OFF_TILT, target: SW_OFF_TILT, paddle: null, indicator: null,
             });
             const _nyala = !_sw.on;
+            _sw.on = _nyala;   // FIX 2026-11-29: state HARUS disimpan, kalau tidak
+                               // klik kedua tetap dianggap ON (tidak bisa mematikan).
             _sw.target = _nyala ? SW_ON_TILT : SW_OFF_TILT;
             try { setSwitchIndicator(THREE, _d, _nyala); } catch (e) {}
+            // bab 258: teruskan status saklar ke OUTPUT ter-binding.
+            // WAJIB kirim `_nyala` EKSPLISIT — `sw.on` tidak pernah diperbarui
+            // oleh stepSwitch (terukur: bohlam tidak menyala karena state lama).
+            try { threeRef.current.binding && threeRef.current.binding.setSignal(_d, _nyala); } catch (e) {}
             return;   // klik switch hanya untuk toggle saklar
           }
         }
+      }
+
+      // ── bab 258/259: TOOL BINDING HANYA MENYAMBUNG ─────────────────────
+      // ATURAN MUTLAK (perintah pemilik 2026-11-29): saat tool Binding aktif,
+      // klik TIDAK BOLEH mengaktifkan item apa pun (saklar, pintu, dll).
+      // Binding = menyambung INPUT→OUTPUT saja. Interaksi item HANYA saat
+      // tool tidak aktif. Berlaku untuk SEMUA NSI mechanical.
+      if (currentTool === 'binding') {
+        const _bh = raycaster.intersectObjects(threeRef.current.blocks, true);
+        if (_bh.length > 0) {
+          let _bb = _bh[0].object;
+          while (_bb && !(_bb.userData && _bb.userData.isBlock) && _bb.parent) _bb = _bb.parent;
+          // MULTI-SELECT (perintah pemilik 2026-11-29): SHIFT ditahan →
+          // beberapa INPUT/OUTPUT bisa dipilih lalu disambung sekaligus.
+          if (_bb && threeRef.current.binding) threeRef.current.binding.click(_bb, { shift: !!e.shiftKey });
+        }
+        return;
       }
 
       if (currentTool === 'delete') {
@@ -17664,6 +17722,14 @@ Now you can apply Displacement for detailed effect.`);
           const applyPaint = (mesh) => {
             const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
             const slug = (mesh.userData && mesh.userData.blockSlug) || null;
+            // ── SWITCH (perintah pemilik 2026-11-29): cat HANYA bilah/tuas +
+            //    kubah setengah lingkaran putih. Kotak/badan & pelat indikator
+            //    merah/hijau TIDAK boleh berubah → jalur vertex-color khusus,
+            //    bukan tint tekstur (tint membuat SELURUH bodi ikut berwarna). ──
+            if (slug === NSI_SW_SLUG) {
+              try { paintSwitchLever(THREE, mesh, color); } catch (e) {}
+              return;
+            }
             const isGlow = mats.some(m => m && m.userData && m.userData.isGlowBlock);
             mats.forEach(m => {
               if (!m) return;
@@ -17713,6 +17779,10 @@ Now you can apply Displacement for detailed effect.`);
           if (threeRef.current.selectedBlocks.size > 1) {
             threeRef.current.selectedBlocks.forEach(b => applyPaint(b));
           }
+          // WARNA CAHAYA (permintaan pemilik 2026-11-29): kalau yang dicat
+          // adalah bohlam yang sedang menyala, cahayanya langsung ikut warna
+          // baru tanpa perlu dimatikan-nyalakan dulu.
+          try { threeRef.current.binding && threeRef.current.binding.refreshOutputs(); } catch (e) {}
           if (threeRef.current.recordHistory) threeRef.current.recordHistory();
         }
       } else if (currentTool === 'eyedropper') {
@@ -18686,11 +18756,49 @@ Now you can apply Displacement for detailed effect.`);
         const mw = Math.abs(x - startX), mh = Math.abs(y - startY);
         // Seleksi hanya kalau drag cukup besar (bukan klik)
         if (mw > 5 && mh > 5) {
+          // ── SELECT BOX BINDING (perintah pemilik 2026-11-29) ────────────
+          // Kotak memilih NSI mechanical di dalam area. Bila isinya CAMPURAN
+          // input+output, sistem TIDAK memilih apa pun → SECURITY GUARD
+          // menyodorkan pilihan (INPUT saja / OUTPUT saja) + konfirmasi.
+          const _tMarq = toolRef.current;
+          if (_tMarq === 'binding') {
+            const _bsys = threeRef.current.binding;
+            if (_bsys) {
+              const _nsiBlk = threeRef.current.blocks.filter((b) => _nsiOf(b));
+              const _nhits = getBlocksInScreenRect(
+                _nsiBlk, camera,
+                { x: mx, y: my, w: mw, h: mh },
+                rect.width, rect.height,
+              );
+              const res = _bsys.selectFromBox(_nhits);
+              if (res.reason === 'mixed') {
+                setBindGuard({
+                  stage: 'choose',
+                  blocks: res.blocks,
+                  inputs: res.inputs,
+                  outputs: res.outputs,
+                });
+                toast.warning('Terdeteksi INPUT + OUTPUT sekaligus. Pilih salah satu peran dulu.');
+              } else if (res.ok) {
+                const _lbl = res.role === 'input' ? 'INPUT'
+                  : (res.role === 'output' ? 'OUTPUT' : 'PERAN GANDA');
+                const _other = res.role === 'input' ? 'OUTPUT'
+                  : (res.role === 'output' ? 'INPUT' : 'item lawan');
+                toast.success(res.count + ' ' + _lbl +
+                  ' terpilih. Klik satu ' + _other + ' untuk menyambung semuanya.');
+              } else {
+                toast('Tidak ada NSI mechanical di area select box.');
+              }
+            }
+            if (marqueeEl) { marqueeEl.remove(); marqueeEl = null; }
+            marqueeStart = null;
+            controls.enabled = true;
+            return;
+          }
           // ── NSI (2026-10-04, permintaan user): Select Box DILARANG menyapu
           // blok NSI saat tool = scale (hitbox-nya "hilang" bagi scale).
           // Terukur sebelum fix: drag marquee mengelilingi Rod di mode scale →
           // nSel=1, tcObj=True, tcMode=scale (NSI tetap bisa di-scale = JEBOL).
-          const _tMarq = toolRef.current;
           const _cand = (_tMarq === 'scale')
             ? threeRef.current.blocks.filter((b) => !_nsiOf(b))
             : threeRef.current.blocks;
@@ -18748,9 +18856,10 @@ Now you can apply Displacement for detailed effect.`);
       // FIX P (bab 63): 'property' DIIZINKAN memakai Select Box (permintaan user:
       // property = "setengah anggota keluarga" — tanpa gizmo, tapi boleh select
       // box). Tool lain tetap ditolak.
+      // 2026-11-29: 'binding' DIIZINKAN juga (pilih banyak NSI sekaligus).
       const t = toolRef.current;
       if (t !== 'move' && t !== 'rotate' && t !== 'scale' && t !== 'clone'
-          && t !== 'mirror' && t !== 'property') return;
+          && t !== 'mirror' && t !== 'property' && t !== 'binding') return;
       if (e.button !== 0) return;
       if (e.target !== renderer.domElement) return;
       // Jangan curi drag dari gizmo (hover axis) — biarkan TC kerja
@@ -19339,6 +19448,13 @@ Now you can apply Displacement for detailed effect.`);
               const isGlowMat = !!(mat.userData && mat.userData.isGlowBlock);
               if (isGlowMat) applyNeonColor(THREE, mat, s.paintColor);
               else if (s.blockSlug === 'sign') applySignPaintColor(THREE, mat, s.paintColor);
+              else if (s.blockSlug === NSI_SW_SLUG) {
+                // SWITCH: cat = vertex color bilah+kubah saja. JANGAN tint
+                // tekstur (bikin seluruh bodi ikut warna). Cukup simpan hex,
+                // attachSwitchParts() di bawah yang melakukan repaint.
+                mat.userData = mat.userData || {};
+                mat.userData.paintColor = s.paintColor;
+              }
               else if (isSmoothBlock(s.blockSlug)) applySmoothColor(THREE, mat, s.blockSlug, s.paintColor);
               else applyTintToMaterial(THREE, mat, s.blockSlug, s.paintColor);
             } catch (e) {}
@@ -19860,6 +19976,23 @@ Now you can apply Displacement for detailed effect.`);
       const now = performance.now();
       if (now - _lastMouseMoveTime < 30) return;
       _lastMouseMoveTime = now;
+
+      // ── bab 258: hover border Binding (tipis ↔ tebal) ──
+      if (toolRef.current === 'binding' && threeRef.current.binding) {
+        try {
+          const _r = renderer.domElement.getBoundingClientRect();
+          const _mx = ((e.clientX - _r.left) / _r.width) * 2 - 1;
+          const _my = -((e.clientY - _r.top) / _r.height) * 2 + 1;
+          raycaster.setFromCamera({ x: _mx, y: _my }, camera);
+          const _h = raycaster.intersectObjects(threeRef.current.blocks, true);
+          let _hb = null;
+          if (_h.length) {
+            _hb = _h[0].object;
+            while (_hb && !(_hb.userData && _hb.userData.isBlock) && _hb.parent) _hb = _hb.parent;
+          }
+          threeRef.current.binding.hover(_hb);
+        } catch (e) {}
+      }
 
       applyPointerRaycast(e.clientX, e.clientY);
     };
@@ -21759,14 +21892,21 @@ Now you can apply Displacement for detailed effect.`);
                 Delete, Place, Paint, BINDING, SCALE, PROPERTY, MOVE,
                 ROTATE, Clone, Mirror, SHAPE, Object, Decal. ── */}
             <button
-              onClick={() => toast.warning('Tool "Binding" masih dalam tahap pengembangan — coming soon')}
-              title="Binding — tool masih dalam tahap pengembangan (coming soon)"
+              onClick={() => toggleTool('binding')}
+              title="Binding — hubungkan INPUT → OUTPUT (NSI mechanical)"
+              /* BUGFIX 2026-11-29: tombol ini dulu masih mewarisi gaya era
+                 placeholder (border & background hardcoded), sehingga saat
+                 tool Binding aktif rak TIDAK memberi penanda apa pun —
+                 beda dengan tool lain.
+                 WARNA (revisi 2026-11-29): semula #b348b8 (magenta) TERLALU
+                 MIRIP dengan tombol Paint (#d946ef) → pemilik meminta ungu
+                 gelap/indah yang jelas beda. Dipakai #6d28d9 (violet-700). */
               style={{
                 display: 'flex', alignItems: 'center', gap: 8,
                 padding: '8px 14px', borderRadius: 10,
-                border: '1px solid rgba(148,163,184,0.12)',
-                backgroundColor: 'transparent',
-                color: '#e2e8f0',
+                border: `1px solid ${tool === 'binding' ? '#6d28d9' : 'rgba(148,163,184,0.12)'}`,
+                backgroundColor: tool === 'binding' ? '#6d28d9' : 'transparent',
+                color: tool === 'binding' ? '#fff' : '#e2e8f0',
                 fontSize: 13, fontWeight: 500, cursor: 'pointer',
                 transition: 'all 0.15s ease',
                 fontFamily: 'Inter, sans-serif',
@@ -21787,12 +21927,15 @@ Now you can apply Displacement for detailed effect.`);
             <button
               onClick={() => toggleTool('scale')}
               title="Scale (S)"
+              /* WARNA INDIKATOR (permintaan pemilik 2026-11-29): Scale = ORANYE
+                 (#f97316). Sebelumnya #8b5cf6 (violet) — bertabrakan dengan
+                 keluarga ungu Binding/Mirror. Teks gelap agar kontras. */
               style={{
                 display: 'flex', alignItems: 'center', gap: 8,
                 padding: '8px 14px', borderRadius: 10,
-                border: `1px solid ${tool === 'scale' ? '#8b5cf6' : 'rgba(148,163,184,0.12)'}`,
-                backgroundColor: tool === 'scale' ? '#8b5cf6' : 'transparent',
-                color: tool === 'scale' ? '#fff' : '#e2e8f0',
+                border: `1px solid ${tool === 'scale' ? '#f97316' : 'rgba(148,163,184,0.12)'}`,
+                backgroundColor: tool === 'scale' ? '#f97316' : 'transparent',
+                color: tool === 'scale' ? '#0e1420' : '#e2e8f0',
                 fontSize: 13, fontWeight: 500, cursor: 'pointer',
                 transition: 'all 0.15s ease',
                 fontFamily: 'Inter, sans-serif',
@@ -21807,12 +21950,15 @@ Now you can apply Displacement for detailed effect.`);
             <button
               onClick={() => toggleTool('property')}
               title="Property — buka panel Anchor (kunci/lepas block dari gravitasi)"
+              /* WARNA INDIKATOR (permintaan pemilik 2026-11-29): Property =
+                 HIJAU TUA (#15803d, green-700). Sebelumnya #f59e0b (amber)
+                 yang bentrok dengan Place. Teks putih agar kontras. */
               style={{
                 display: 'flex', alignItems: 'center', gap: 8,
                 padding: '8px 14px', borderRadius: 10,
-                border: `1px solid ${tool === 'property' ? '#f59e0b' : 'rgba(148,163,184,0.12)'}`,
-                backgroundColor: tool === 'property' ? '#f59e0b' : 'transparent',
-                color: tool === 'property' ? '#0e1420' : '#e2e8f0',
+                border: `1px solid ${tool === 'property' ? '#15803d' : 'rgba(148,163,184,0.12)'}`,
+                backgroundColor: tool === 'property' ? '#15803d' : 'transparent',
+                color: tool === 'property' ? '#fff' : '#e2e8f0',
                 fontSize: 13, fontWeight: 500, cursor: 'pointer',
                 transition: 'all 0.15s ease',
                 fontFamily: 'Inter, sans-serif',
@@ -21859,11 +22005,14 @@ Now you can apply Displacement for detailed effect.`);
             <button
               onClick={() => toggleTool('rotate')}
               title="Rotate (R)"
+              /* WARNA INDIKATOR (permintaan pemilik 2026-11-29): Rotate =
+                 "hijau setengah biru" → TEAL (#0d9488, teal-600).
+                 Sebelumnya #3b82f6 (biru murni) yang tidak sesuai permintaan. */
               style={{
                 display: 'flex', alignItems: 'center', gap: 8,
                 padding: '8px 14px', borderRadius: 10,
-                border: `1px solid ${tool === 'rotate' ? '#3b82f6' : 'rgba(148,163,184,0.12)'}`,
-                backgroundColor: tool === 'rotate' ? '#3b82f6' : 'transparent',
+                border: `1px solid ${tool === 'rotate' ? '#0d9488' : 'rgba(148,163,184,0.12)'}`,
+                backgroundColor: tool === 'rotate' ? '#0d9488' : 'transparent',
                 color: tool === 'rotate' ? '#fff' : '#e2e8f0',
                 fontSize: 13, fontWeight: 500, cursor: 'pointer',
                 transition: 'all 0.15s ease',
@@ -21900,12 +22049,17 @@ Now you can apply Displacement for detailed effect.`);
             <button
               onClick={() => toggleTool('mirror')}
               title="Mirror (V) — klik block → duplikat yang di-flip di axis X"
+              /* WARNA INDIKATOR (permintaan pemilik 2026-11-29): Mirror =
+                 UNGU TUA (#7e22ce, purple-700). Sebelumnya #06b6d4 sama
+                 persis dengan Clone/Shape/Decal sehingga mustahil dibedakan.
+                 Tetap beda hue dari Binding (#6d28d9 violet-700): Mirror
+                 condong merah-ungu, Binding condong biru-ungu. */
               style={{
                 display: 'flex', alignItems: 'center', gap: 8,
                 padding: '8px 14px', borderRadius: 10,
-                border: `1px solid ${tool === 'mirror' ? '#06b6d4' : 'rgba(148,163,184,0.12)'}`,
-                backgroundColor: tool === 'mirror' ? '#06b6d4' : 'transparent',
-                color: tool === 'mirror' ? '#0e1420' : '#e2e8f0',
+                border: `1px solid ${tool === 'mirror' ? '#7e22ce' : 'rgba(148,163,184,0.12)'}`,
+                backgroundColor: tool === 'mirror' ? '#7e22ce' : 'transparent',
+                color: tool === 'mirror' ? '#fff' : '#e2e8f0',
                 fontSize: 13, fontWeight: 500, cursor: 'pointer',
                 transition: 'all 0.15s ease',
                 fontFamily: 'Inter, sans-serif',
@@ -24822,6 +24976,142 @@ Now you can apply Displacement for detailed effect.`);
                   onMouseEnter={e => e.currentTarget.style.transform = 'scale(1.12)'}
                   onMouseLeave={e => e.currentTarget.style.transform = 'scale(1)'} />
               ))}
+            </div>
+          </div>
+        )}
+
+        {/* ══ PANEL TOOL BINDING (2026-11-29, redesain v2) ══
+            Koordinat PERSIS sama dengan panel "Color Settings" milik Paint
+            (top: 80, right: 16).
+            SURFACE: "Command/Inspect" → panel ringkas, hierarki jelas
+            (judul → aksi utama → opsi), tanpa dekorasi berlebih.
+            Warna aksi utama: UNGU KEMERAHAN (#A21CAF → #7E22CE), bukan merah. */}
+        {typeof window !== 'undefined' && window.innerWidth >= 768 && tool === 'binding' && (
+          <div style={{
+            position: 'absolute', top: 80, right: 16, zIndex: 5,
+            width: 238, display: 'flex', flexDirection: 'column', gap: 10,
+            padding: 10, borderRadius: 14,
+            background: 'linear-gradient(180deg, rgba(26,22,43,0.96) 0%, rgba(13,18,30,0.97) 100%)',
+            border: '1px solid rgba(109,40,217,0.38)',
+            boxShadow: '0 10px 34px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.06)',
+            fontFamily: 'Inter, sans-serif',
+          }}>
+            {/* Header: identitas tool, tipografi sebagai hierarki (bukan kotak) */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '1px 2px' }}>
+              <span style={{
+                width: 26, height: 26, borderRadius: 8, flexShrink: 0,
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                background: 'linear-gradient(135deg, #6d28d9 0%, #a21caf 100%)',
+                boxShadow: '0 3px 10px rgba(109,40,217,0.45), inset 0 1px 0 rgba(255,255,255,0.2)',
+              }}>
+                <Wrench size={14} color="#fff" />
+              </span>
+              <div style={{ minWidth: 0 }}>
+                <div style={{
+                  fontSize: 11, fontWeight: 800, letterSpacing: 1.2,
+                  textTransform: 'uppercase', color: '#ede9fe', lineHeight: 1.15,
+                }}>Binding</div>
+                <div style={{ fontSize: 10.5, color: '#8b93a7', lineHeight: 1.25 }}>
+                  Koneksi NSI mechanical
+                </div>
+              </div>
+            </div>
+
+            <div style={{
+              height: 1, margin: '0 1px',
+              background: 'linear-gradient(90deg, transparent, rgba(148,163,184,0.22), transparent)',
+            }} />
+
+            {/* AKSI UTAMA — dua baris: label + akibat. Warna ungu kemerahan. */}
+            <button
+              onClick={() => setClearBindConfirm(true)}
+              title="Hapus SEMUA kabel binding (muncul konfirmasi)"
+              style={{
+                display: 'flex', alignItems: 'center', gap: 9,
+                width: '100%', padding: '9px 10px',
+                borderRadius: 10, cursor: 'pointer', textAlign: 'left',
+                border: '1px solid rgba(232,71,122,0.65)',
+                background: 'linear-gradient(135deg, #D93A6E 0%, #C21E56 55%, #B3164B 100%)',
+                boxShadow: '0 6px 18px rgba(194,30,86,0.42), inset 0 1px 0 rgba(255,255,255,0.35)',
+                color: '#fff3f7',
+                transition: 'transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease',
+              }}
+              onMouseEnter={e => {
+                e.currentTarget.style.filter = 'brightness(1.03)';
+                e.currentTarget.style.transform = 'translateY(-1px)';
+                e.currentTarget.style.boxShadow = '0 10px 26px rgba(194,30,86,0.6), inset 0 1px 0 rgba(255,255,255,0.4)';
+              }}
+              onMouseLeave={e => {
+                e.currentTarget.style.filter = 'none';
+                e.currentTarget.style.transform = 'translateY(0)';
+                e.currentTarget.style.boxShadow = '0 6px 18px rgba(194,30,86,0.42), inset 0 1px 0 rgba(255,255,255,0.35)';
+              }}
+              onMouseDown={e => { e.currentTarget.style.transform = 'translateY(0)'; }}
+            >
+              <span style={{
+                width: 26, height: 26, borderRadius: 8, flexShrink: 0,
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                backgroundColor: 'rgba(255,255,255,0.42)',
+                border: '1px solid rgba(255,255,255,0.65)',
+              }}>
+                <Trash2 size={12} color="#fff" />
+              </span>
+              <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                <span style={{ fontSize: 12.5, fontWeight: 800, letterSpacing: 0.1, lineHeight: 1.2 }}>
+                  Clear All Binding
+                </span>
+                <span style={{
+                  fontSize: 10.5, fontWeight: 600, lineHeight: 1.25,
+                  color: 'rgba(255,243,247,0.9)',
+                }}>
+                  Hapus semua kabel koneksi
+                </span>
+              </span>
+            </button>
+
+            {/* Opsi sekunder — kotak centang Select Box */}
+            <div
+              onClick={() => setSelectBoxEnabled(v => !v)}
+              onMouseEnter={e => { e.currentTarget.style.borderColor = selectBoxEnabled ? 'rgba(245,158,11,0.55)' : 'rgba(148,163,184,0.28)'; }}
+              onMouseLeave={e => { e.currentTarget.style.borderColor = selectBoxEnabled ? 'rgba(245,158,11,0.38)' : 'rgba(148,163,184,0.14)'; }}
+              title="ON: klik kiri tahan + geser = select box NSI (pilih banyak sekaligus). OFF: select box tidak aktif."
+              style={{
+                display: 'flex', alignItems: 'center', gap: 10,
+                padding: '9px 10px', borderRadius: 10,
+                cursor: 'pointer', userSelect: 'none',
+                border: `1px solid ${selectBoxEnabled ? 'rgba(245,158,11,0.38)' : 'rgba(148,163,184,0.14)'}`,
+                backgroundColor: selectBoxEnabled ? 'rgba(245,158,11,0.07)' : 'rgba(148,163,184,0.04)',
+                transition: 'border-color 0.15s ease, background-color 0.15s ease',
+              }}
+            >
+              <div style={{
+                width: 19, height: 19, borderRadius: 6, flexShrink: 0,
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                backgroundColor: selectBoxEnabled ? '#f59e0b' : 'rgba(148,163,184,0.1)',
+                border: `1.5px solid ${selectBoxEnabled ? '#f59e0b' : 'rgba(148,163,184,0.32)'}`,
+                boxShadow: selectBoxEnabled ? '0 0 10px rgba(245,158,11,0.45)' : 'none',
+                transition: 'all 0.15s ease',
+              }}>
+                {selectBoxEnabled && (
+                  <svg width="12" height="12" viewBox="0 0 12 12" style={{ display: 'block' }}>
+                    <path d="M2.2 6.4 L4.8 8.8 L9.8 3.2"
+                      stroke="#0e1420" strokeWidth="2.4"
+                      strokeLinecap="round" strokeLinejoin="round" fill="none" />
+                  </svg>
+                )}
+              </div>
+              <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                <span style={{
+                  fontSize: 12, lineHeight: 1.2, whiteSpace: 'nowrap',
+                  color: selectBoxEnabled ? '#e8edf5' : '#94a3b8',
+                  fontWeight: selectBoxEnabled ? 650 : 500,
+                  transition: 'color 0.15s ease',
+                }}>Select Box</span>
+                <span style={{
+                  fontSize: 10, lineHeight: 1.25, whiteSpace: 'nowrap',
+                  color: selectBoxEnabled ? 'rgba(148,163,184,0.95)' : 'rgba(148,163,184,0.65)',
+                }}>Pilih banyak item (drag)</span>
+              </span>
             </div>
           </div>
         )}
@@ -29675,6 +29965,318 @@ backdropFilter: 'none',boxShadow:'0 16px 48px rgba(0,0,0,0.5), 0 0 24px rgba(99,
           Posisi bottom:24 right:24 — MENIMPA koordinat tombol hitam global yang
           kini disembunyikan di halaman simulator (posisi lama era tombol hitam
           masih ikut dirender sudah tidak dipakai lagi). */}
+      {/* ══ SECURITY GUARD SELECT BOX BINDING (2026-11-29, redesain v2) ══
+          Muncul HANYA kalau satu kotak select berisi INPUT + OUTPUT sekaligus.
+          Sistem tidak memilih sendiri: user menentukan peran lewat 2 tombol,
+          lalu dikonfirmasi Ya/Tidak. Warna TETAP identitas peran:
+          INPUT ungu (#6D28D9), OUTPUT amber (#D8A83F). */}
+      {bindGuard && (
+        <div style={{
+          position: 'fixed', inset: 0, zIndex: 400,
+          background: 'rgba(6,8,14,0.66)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          fontFamily: 'Inter, sans-serif',
+        }}>
+          <div style={{
+            width: 'min(92vw, 452px)',
+            background: 'linear-gradient(180deg, #171226 0%, #0e1420 100%)',
+            border: '1px solid rgba(109,40,217,0.5)', borderRadius: 16,
+            padding: '18px 18px 16px',
+            boxShadow: '0 24px 64px rgba(0,0,0,0.7), inset 0 1px 0 rgba(255,255,255,0.06)',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 11, marginBottom: 16 }}>
+              <span style={{
+                width: 34, height: 34, borderRadius: 10, flexShrink: 0,
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                background: 'linear-gradient(135deg, #6d28d9 0%, #a21caf 100%)',
+                boxShadow: '0 4px 14px rgba(109,40,217,0.5), inset 0 1px 0 rgba(255,255,255,0.25)',
+              }}>
+                <Shield size={16} color="#fff" />
+              </span>
+              <div>
+                <div style={{ fontSize: 14.5, fontWeight: 800, color: '#f5f3ff', lineHeight: 1.2 }}>
+                  Security Guard
+                </div>
+                <div style={{ fontSize: 11, color: '#8b93a7', lineHeight: 1.3 }}>
+                  Select Box Binding — peran tidak boleh dicampur
+                </div>
+              </div>
+            </div>
+
+            {bindGuard.stage === 'choose' ? (
+              <>
+                <div style={{
+                  fontSize: 12, color: '#b6bfd0', lineHeight: 1.65, marginBottom: 14,
+                  paddingLeft: 11, borderLeft: '2px solid rgba(109,40,217,0.6)',
+                }}>
+                  Kotak Anda berisi kedua peran sekaligus.{' '}
+                  <b style={{ color: '#c4b5fd' }}>INPUT→INPUT</b> dan{' '}
+                  <b style={{ color: '#fde9b8' }}>OUTPUT→OUTPUT</b> ilegal, jadi sistem{' '}
+                  <b style={{ color: '#e2e8f0' }}>tidak memilih apa pun</b>.
+                  Tentukan sendiri peran yang ingin Anda pilih:
+                  <div style={{ display: 'flex', gap: 6, marginTop: 9, flexWrap: 'wrap' }}>
+                    <span style={{
+                      display: 'inline-flex', alignItems: 'center', gap: 5,
+                      padding: '3px 9px', borderRadius: 999,
+                      background: 'rgba(109,40,217,0.22)', border: '1px solid rgba(167,139,250,0.55)',
+                      color: '#ddd6fe', fontSize: 10.5, fontWeight: 700,
+                    }}>{bindGuard.inputs} INPUT</span>
+                    <span style={{
+                      display: 'inline-flex', alignItems: 'center', gap: 5,
+                      padding: '3px 9px', borderRadius: 999,
+                      background: 'rgba(216,168,63,0.18)', border: '1px solid rgba(216,168,63,0.6)',
+                      color: '#fde9b8', fontSize: 10.5, fontWeight: 700,
+                    }}>{bindGuard.outputs} OUTPUT</span>
+                  </div>
+                </div>
+
+                {/* DUA PILIHAN PERAN — KIRI = INPUT (ungu), KANAN = OUTPUT (amber),
+                    persis seperti permintaan pemilik (kanan-kiri, bukan menumpuk). */}
+                <div style={{ display: 'flex', gap: 8, alignItems: 'stretch' }}>
+                  <button
+                    onClick={() => setBindGuard(g => g ? { ...g, stage: 'confirm', role: 'input' } : g)}
+                    style={{
+                      flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 6,
+                      padding: '10px 10px', borderRadius: 10, cursor: 'pointer', textAlign: 'left',
+                      border: '1px solid rgba(167,139,250,0.6)',
+                      background: 'linear-gradient(135deg, rgba(109,40,217,0.95) 0%, rgba(124,58,237,0.95) 100%)',
+                      color: '#f5f3ff', fontSize: 12.5, fontWeight: 800,
+                      boxShadow: '0 5px 14px rgba(109,40,217,0.35), inset 0 1px 0 rgba(255,255,255,0.18)',
+                      transition: 'filter 0.15s ease, transform 0.15s ease',
+                    }}
+                    onMouseEnter={e => { e.currentTarget.style.filter = 'brightness(1.12)'; e.currentTarget.style.transform = 'translateY(-1px)'; }}
+                    onMouseLeave={e => { e.currentTarget.style.filter = 'none'; e.currentTarget.style.transform = 'translateY(0)'; }}
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                      <span style={{
+                        width: 22, height: 22, borderRadius: 6, flexShrink: 0,
+                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        background: 'rgba(255,255,255,0.16)', border: '1px solid rgba(255,255,255,0.25)',
+                        fontSize: 10, fontWeight: 900,
+                      }}>IN</span>
+                      <span style={{ lineHeight: 1.2 }}>INPUT saja ({bindGuard.inputs})</span>
+                    </span>
+                    <span style={{
+                      fontSize: 10, fontWeight: 800, lineHeight: 1.35,
+                      color: 'rgba(245,243,255,0.85)',
+                    }}>Pilih semua item berperan INPUT</span>
+                  </button>
+
+                  <button
+                    onClick={() => setBindGuard(g => g ? { ...g, stage: 'confirm', role: 'output' } : g)}
+                    style={{
+                      flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 6,
+                      padding: '10px 10px', borderRadius: 10, cursor: 'pointer', textAlign: 'left',
+                      border: '1px solid rgba(216,168,63,0.75)',
+                      background: 'linear-gradient(135deg, #e6bd58 0%, #d8a83f 55%, #c08f2c 100%)',
+                      color: '#2a1a00', fontSize: 12.5, fontWeight: 800,
+                      boxShadow: '0 5px 14px rgba(216,168,63,0.35), inset 0 1px 0 rgba(255,255,255,0.45)',
+                      transition: 'filter 0.15s ease, transform 0.15s ease',
+                    }}
+                    onMouseEnter={e => { e.currentTarget.style.filter = 'brightness(1.06)'; e.currentTarget.style.transform = 'translateY(-1px)'; }}
+                    onMouseLeave={e => { e.currentTarget.style.filter = 'none'; e.currentTarget.style.transform = 'translateY(0)'; }}
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                      <span style={{
+                        width: 22, height: 22, borderRadius: 6, flexShrink: 0,
+                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        background: 'rgba(255,255,255,0.45)', border: '1px solid rgba(255,255,255,0.6)',
+                        fontSize: 9, fontWeight: 900, color: '#2a1a00',
+                      }}>OUT</span>
+                      <span style={{ lineHeight: 1.2 }}>OUTPUT saja ({bindGuard.outputs})</span>
+                    </span>
+                    <span style={{
+                      fontSize: 10, fontWeight: 800, lineHeight: 1.35,
+                      color: 'rgba(42,26,0,0.85)',
+                    }}>Pilih semua item berperan OUTPUT</span>
+                  </button>
+                </div>
+
+                {/* Batal: tombol nyata (border + latar), aksi sekunder */}
+                <button
+                  onClick={() => setBindGuard(null)}
+                  style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 7,
+                    width: '100%', marginTop: 10, padding: '9px 12px', borderRadius: 10, cursor: 'pointer',
+                    border: '1px solid rgba(148,163,184,0.5)',
+                    background: 'linear-gradient(180deg, rgba(71,85,105,0.55) 0%, rgba(51,65,85,0.6) 100%)',
+                    color: '#e2e8f0', fontSize: 12, fontWeight: 700,
+                    boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.08)',
+                    transition: 'filter 0.15s ease, border-color 0.15s ease',
+                  }}
+                  onMouseEnter={e => { e.currentTarget.style.filter = 'brightness(1.18)'; e.currentTarget.style.borderColor = 'rgba(148,163,184,0.72)'; }}
+                  onMouseLeave={e => { e.currentTarget.style.filter = 'none'; e.currentTarget.style.borderColor = 'rgba(148,163,184,0.5)'; }}
+                ><X size={13} /> Batal — jangan pilih apa pun</button>
+              </>
+            ) : (
+              <>
+                <div style={{
+                  fontSize: 12, color: '#b6bfd0', lineHeight: 1.65, marginBottom: 16,
+                  paddingLeft: 11,
+                  borderLeft: bindGuard.role === 'input'
+                    ? '2px solid rgba(109,40,217,0.7)' : '2px solid rgba(216,168,63,0.75)',
+                }}>
+                  Anda yakin ingin memilih{' '}
+                  <b style={{ color: bindGuard.role === 'input' ? '#c4b5fd' : '#fde9b8' }}>
+                    {bindGuard.role === 'input' ? bindGuard.inputs : bindGuard.outputs}{' '}
+                    {bindGuard.role === 'input' ? 'INPUT' : 'OUTPUT'}
+                  </b>{' '}
+                  saja? Item berperan lain di dalam kotak akan dilepas dari pilihan.
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    onClick={() => {
+                      const g = bindGuard;
+                      const res = threeRef.current.binding
+                        ? threeRef.current.binding.selectRoleFromBox(g.role, g.blocks) : null;
+                      if (res && res.ok) {
+                        toast.success(res.count + ' ' + (g.role === 'input' ? 'INPUT' : 'OUTPUT') +
+                          ' terpilih. Klik satu ' + (g.role === 'input' ? 'OUTPUT' : 'INPUT') +
+                          ' untuk menyambung semuanya.');
+                      } else {
+                        toast('Tidak ada item dengan peran itu di area select box.');
+                      }
+                      setBindGuard(null);
+                    }}
+                    style={{
+                      flex: 1, padding: '11px 12px', borderRadius: 10, cursor: 'pointer',
+                      border: bindGuard.role === 'input'
+                        ? '1px solid rgba(167,139,250,0.65)' : '1px solid rgba(216,168,63,0.8)',
+                      background: bindGuard.role === 'input'
+                        ? 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)'
+                        : 'linear-gradient(135deg, #e6bd58 0%, #d8a83f 55%, #c08f2c 100%)',
+                      color: bindGuard.role === 'input' ? '#f5f3ff' : '#2a1a00',
+                      fontSize: 12.5, fontWeight: 800,
+                      boxShadow: bindGuard.role === 'input'
+                        ? '0 6px 18px rgba(109,40,217,0.4), inset 0 1px 0 rgba(255,255,255,0.2)'
+                        : '0 6px 18px rgba(216,168,63,0.4), inset 0 1px 0 rgba(255,255,255,0.45)',
+                      transition: 'filter 0.15s ease, transform 0.15s ease',
+                    }}
+                    onMouseEnter={e => { e.currentTarget.style.filter = 'brightness(1.1)'; e.currentTarget.style.transform = 'translateY(-1px)'; }}
+                    onMouseLeave={e => { e.currentTarget.style.filter = 'none'; e.currentTarget.style.transform = 'translateY(0)'; }}
+                  >Ya, pilih {bindGuard.role === 'input' ? 'INPUT' : 'OUTPUT'}</button>
+                  <button
+                    onClick={() => setBindGuard(null)}
+                    style={{
+                      flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 7,
+                      padding: '11px 12px', borderRadius: 10, cursor: 'pointer',
+                      border: '1px solid rgba(148,163,184,0.42)',
+                      background: 'linear-gradient(180deg, #334155 0%, #1e293b 100%)',
+                      color: '#f1f5f9', fontSize: 12.5, fontWeight: 800,
+                      boxShadow: '0 4px 12px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.1)',
+                      transition: 'border-color 0.15s ease, filter 0.15s ease, transform 0.15s ease',
+                    }}
+                    onMouseEnter={e => {
+                      e.currentTarget.style.borderColor = 'rgba(148,163,184,0.55)';
+                      e.currentTarget.style.filter = 'brightness(1.15)';
+                      e.currentTarget.style.transform = 'translateY(-1px)';
+                    }}
+                    onMouseLeave={e => {
+                      e.currentTarget.style.borderColor = 'rgba(148,163,184,0.32)';
+                      e.currentTarget.style.filter = 'none';
+                      e.currentTarget.style.transform = 'translateY(0)';
+                    }}
+                  ><X size={13} /> Tidak</button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ══ KONFIRMASI CLEAR ALL BINDING (2026-11-29, redesain v2) ══
+          Hierarki: ikon + judul → akibat (daftar ringkas) → aksi.
+          Warna aksi destruktif memakai UNGU KEMERAHAN (#A21CAF → #7E22CE),
+          selaras dengan tombol di panel Binding. */}
+      {clearBindConfirm && (
+        <div style={{
+          position: 'fixed', inset: 0, zIndex: 400,
+          background: 'rgba(6,8,14,0.66)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          fontFamily: 'Inter, sans-serif',
+        }}>
+          <div style={{
+            width: 'min(92vw, 412px)',
+            background: 'linear-gradient(180deg, #171226 0%, #0e1420 100%)',
+            border: '1px solid rgba(194,30,86,0.6)', borderRadius: 16,
+            padding: '18px 18px 16px',
+            boxShadow: '0 24px 64px rgba(0,0,0,0.7), inset 0 1px 0 rgba(255,255,255,0.06)',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 11, marginBottom: 16 }}>
+              <span style={{
+                width: 34, height: 34, borderRadius: 10, flexShrink: 0,
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                background: 'linear-gradient(135deg, #D93A6E 0%, #C21E56 55%, #B3164B 100%)',
+                boxShadow: '0 4px 14px rgba(194,30,86,0.5), inset 0 1px 0 rgba(255,255,255,0.4)',
+              }}>
+                <Trash2 size={16} color="#fff" />
+              </span>
+              <div>
+                <div style={{ fontSize: 14.5, fontWeight: 800, color: '#f5f3ff', lineHeight: 1.2 }}>
+                  Hapus semua binding?
+                </div>
+                <div style={{ fontSize: 11, color: '#8b93a7', lineHeight: 1.3 }}>
+                  Tindakan ini tidak bisa dibatalkan
+                </div>
+              </div>
+            </div>
+
+            <div style={{
+              fontSize: 12, color: '#bcc5d4', lineHeight: 1.65, marginBottom: 16,
+              paddingLeft: 11, borderLeft: '2px solid rgba(194,30,86,0.7)',
+            }}>
+              Seluruh kabel koneksi akan dihapus, semua sinyal dikosongkan, dan
+              semua bohlam akan padam. Item tetap bisa dipilih dan disambung lagi.
+            </div>
+
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                onClick={() => {
+                  let n = 0;
+                  try {
+                    n = threeRef.current.binding ? threeRef.current.binding.clearAllBindings() : 0;
+                  } catch (e) {}
+                  toast.success(n + ' binding dihapus. Semua kabel dibersihkan.');
+                  setClearBindConfirm(false);
+                }}
+                style={{
+                  flex: 1, padding: '10px 12px', borderRadius: 10, cursor: 'pointer',
+                  border: '1px solid rgba(232,71,122,0.7)',
+                  background: 'linear-gradient(135deg, #D93A6E 0%, #C21E56 55%, #B3164B 100%)',
+                  color: '#fff3f7', fontSize: 12.5, fontWeight: 800,
+                  boxShadow: '0 6px 18px rgba(194,30,86,0.45), inset 0 1px 0 rgba(255,255,255,0.35)',
+                  transition: 'filter 0.15s ease, transform 0.15s ease',
+                }}
+                onMouseEnter={e => { e.currentTarget.style.filter = 'brightness(1.03)'; e.currentTarget.style.transform = 'translateY(-1px)'; }}
+                onMouseLeave={e => { e.currentTarget.style.filter = 'none'; e.currentTarget.style.transform = 'translateY(0)'; }}
+              >Ya, hapus semua</button>
+              <button
+                onClick={() => setClearBindConfirm(false)}
+                style={{
+                  flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 7,
+                  padding: '11px 12px', borderRadius: 10, cursor: 'pointer',
+                  border: '1px solid rgba(148,163,184,0.42)',
+                  background: 'linear-gradient(180deg, #334155 0%, #1e293b 100%)',
+                  color: '#f1f5f9', fontSize: 12.5, fontWeight: 800,
+                  boxShadow: '0 4px 12px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.1)',
+                  transition: 'border-color 0.15s ease, filter 0.15s ease, transform 0.15s ease',
+                }}
+                onMouseEnter={e => {
+                  e.currentTarget.style.borderColor = 'rgba(148,163,184,0.7)';
+                  e.currentTarget.style.filter = 'brightness(1.14)';
+                  e.currentTarget.style.transform = 'translateY(-1px)';
+                }}
+                onMouseLeave={e => {
+                  e.currentTarget.style.borderColor = 'rgba(148,163,184,0.42)';
+                  e.currentTarget.style.filter = 'none';
+                  e.currentTarget.style.transform = 'translateY(0)';
+                }}
+              ><X size={13} /> Tidak</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <button
         onClick={() => setAiHelperOpen(v => !v)}
         title="AI Helper 3D Simulator — rekomendasi build & command"

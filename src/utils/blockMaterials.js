@@ -454,7 +454,10 @@ export function makeLightBulbMaterials(THREE) {
   // transparan dipakai seluruh mesh → dudukan ikut blend.
   const glass = new THREE.MeshBasicMaterial({
     vertexColors: true, transparent: true, opacity: 1.0,
-    depthWrite: false, side: THREE.FrontSide, toneMapped: false, fog: false,
+    // FIX (laporan pemilik 2026-11-29): depthWrite WAJIB true. Dengan
+    // depthWrite=false, urutan blend permukaan transparan berubah menurut
+    // sudut kamera → kaca tampak "tiba-tiba lebih transparan" lalu normal.
+    depthWrite: true, side: THREE.FrontSide, toneMapped: false, fog: false,
   });
   const base = new THREE.MeshBasicMaterial({
     vertexColors: true,
