@@ -35,6 +35,7 @@ export const BIND_COLOR_OUTPUT = 0xd8a83f;
 // Logic Gate & Delay masuk ke DUAL_ROLE_SLUGS (bukan di sini) saat dirilis.
 const ROLE_BY_SLUG = {
   switch: BIND_ROLE_INPUT,
+  big_switch: BIND_ROLE_INPUT,   // bab 287: NSI L3 #43 — sumber sinyal/daya
   light_bulb: BIND_ROLE_OUTPUT,
 };
 

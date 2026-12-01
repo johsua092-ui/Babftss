@@ -62,7 +62,11 @@ export const NSI_SW_NAME = 'Switch';
 // ENVELOPE (plafon) untuk NSI_SIZES = [X, Y, Z] (block) = maks 1.3 × 1.1 × 2.3
 // studs. BUKAN ukuran pasti — geometri nyata (SW_BBOX) lebih kecil: pipih,
 // sesuai foto pemilik (bab 253).
-export const NSI_SW_SIZE = [0.65, 0.55, 1.15];
+// bab 291: pemilik meminta Switch diperbesar dengan faktor tambahan 0.5
+// (ukuran ×1.5). SEMUA geometri & konstanta posisi diskalakan SERAGAM agar
+// proporsi utuh; backup: nsiSwitch.js.bak-bab291-preN.
+export const SW_SCALE = 1.75;   // bab 293: diturunkan dari 2.0 (permintaan pemilik)
+export const NSI_SW_SIZE = [0.65 * SW_SCALE, 0.55 * SW_SCALE, 1.15 * SW_SCALE];
 
 export const SW_RED = '#FF0000';
 export const SW_GREEN = '#00FF00';
@@ -116,7 +120,7 @@ const LEV_T = 0.075;     // setengah tebal Z = PERSIS kubah (0.150 total)
 const LEV_BACK = 0.03;   // ekor kecil di belakang poros (dalam kubah; batas
                          // bbox 0.5B+0.069 ≤ 0.085 → B ≤ 0.031, diambil 0.03)
 const LEV_Z = 0;         // bidang putar = tengah kotak (sejajar kubah)
-export const SW_BUILD_ID = 'bab254-r20-panel-bawah-ukuran-asli';
+export const SW_BUILD_ID = 'bab293-skala-1p75';
 // r20 (28 Nov): UKURAN dikembalikan persis semula (depth 0.35) atas perintah
 // pemilik "kembalikan ke ukuran sebelumnya" setelah melihat r19; konvensi
 // acuan 1 blok = 2 studs; plafon tetap persis DB #40 (1.3×1.1×2.3 studs).
@@ -166,10 +170,15 @@ const Y_OFF = -(Y_TOP + Y_BOT) / 2;          // geser semua Y supaya bbox simetr
 // poros bilah = pusat kubah (terkubur di bawah bibir) setelah shift
 // Poros bilah 15mm di atas pusat kubah (LEV_HUB_UP, didefinisi di atas):
 // seluruh bilah di luar bukaan melayang di atas bibir — nembus hilang.
-export const SW_PIVOT_Y = DOME_CENTRE_Y + LEV_HUB_UP + Y_OFF;
-export const SW_PIVOT_Z = LEV_Z;
-// bbox nyata desain (uji: geometri PAS ini, dan ≤ plafon NSI_SW_SIZE)
-export const SW_BBOX = [2 * EX, Y_TOP - Y_BOT, 2 * (EZ + TANG_GAP + PANEL_OUT)];
+const PIVOT_Y_LOCAL = DOME_CENTRE_Y + LEV_HUB_UP + Y_OFF;
+export const SW_PIVOT_Y = PIVOT_Y_LOCAL * SW_SCALE;   // posisi anak bilah
+export const SW_PIVOT_Z = LEV_Z * SW_SCALE;
+// bbox nyata desain SETELAH skala 1.5 (tanpa efek aura)
+export const SW_BBOX = [
+  2 * EX * SW_SCALE,
+  (Y_TOP - Y_BOT) * SW_SCALE,
+  2 * (EZ + TANG_GAP + PANEL_OUT) * SW_SCALE,
+];
 
 // ── indikator = LANTAI BUKAAN (BAB 254, perintah pemilik via Claude) ─────
 // Merah (MATI) / hijau (NYALA). Pelat tipis menutup lantai bukaan, sisip
@@ -318,6 +327,7 @@ export function makeSwitchHousingGeometry(THREE) {
   _housingFaces(faces, cols, scales);
   const g = _build(THREE, faces);
   _paint(THREE, g, faces, cols, scales);
+  g.scale(SW_SCALE, SW_SCALE, SW_SCALE);
   return g;
 }
 
@@ -349,6 +359,7 @@ export function makeSwitchIndicatorGeometry(THREE, which) {
   _indicatorFaces(faces, cols, scales, which === 'green' ? SW_GREEN : SW_RED);
   const g = _build(THREE, faces);
   _paint(THREE, g, faces, cols, scales);
+  g.scale(SW_SCALE, SW_SCALE, SW_SCALE);
   return g;
 }
 
@@ -402,6 +413,7 @@ export function makeSwitchPaddleGeometry(THREE) {
   _paddleFaces(faces, cols, scales, 0, 0);
   const g = _build(THREE, faces);
   _paint(THREE, g, faces, cols, scales);
+  g.scale(SW_SCALE, SW_SCALE, SW_SCALE);
   return g;
 }
 
@@ -427,6 +439,7 @@ export function makeSwitchGeometry(THREE, state) {
   if (SW_HAS_LEVER) _barFaces(faces, cols, scales, on ? SW_ON_TILT : SW_OFF_TILT);
   const g = _build(THREE, faces);
   _paint(THREE, g, faces, cols, scales);
+  g.scale(SW_SCALE, SW_SCALE, SW_SCALE);
   return g;
 }
 

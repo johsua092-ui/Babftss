@@ -61,6 +61,12 @@ import {
   NSI_SW_SLUG, attachSwitchParts, setSwitchIndicator, stepSwitch, paintSwitchLever,
   SW_ON_TILT, SW_OFF_TILT, SW_BBOX,
 } from '../utils/nsiSwitch.js';
+// bab 287: Big Switch (NSI L3 #43) — bodi trapesium + tuas rel, indikator
+// MERAH (mati) / HIJAU (memberi daya), klik-toggle + animasi 420 ms.
+import {
+  NSI_BS_SLUG, BS_ON_Z, BS_OFF_Z, attachBigSwitchParts, setBigSwitchState,
+  stepBigSwitch, paintBigSwitchLever,
+} from '../utils/nsiBigSwitch.js';
 // NSI (Non-Scalable Item) — 2026-10-04: geometri khusus (Wedge) + deteksi NSI.
 import { makeNsiGeometry, isNsi, NSI_WEDGE_COLOR, getNsiSize, hasFacing, makeFacingArrowGeometry, NSI_FACING_ARROW_COLOR, directionFromVector, NSI_FACING_DEFAULT_SLUG, getFacingArrowTopY, DOOR_HINGE_X, DOOR_OPEN_ANGLE, HATCH_HINGE_X, HATCH_OPEN_ANGLE, makeSmallTreasureLidGeometry, makeSmallTreasureFullGeometry, makeSmallTreasureBodyGeometry, ST_HINGE_Y, ST_HINGE_Z, ST_OPEN_ANGLE, makeMediumTreasureLidGeometry, makeMediumTreasureFullGeometry, makeMediumTreasureBodyGeometry, MT_HINGE_Y, MT_HINGE_Z, MT_OPEN_ANGLE, makeBigTreasureLidGeometry, makeBigTreasureFullGeometry, makeBigTreasureBodyGeometry, BT_HINGE_Y, BT_HINGE_Z, BT_OPEN_ANGLE, NSI_TC_SLUG,
   LP_LIGHT_Y, LP_LIGHT_COLOR, LP_LIGHT_INTENSITY, LP_LIGHT_DISTANCE, LP_LIGHT_DECAY,
@@ -16421,6 +16427,12 @@ Now you can apply Displacement for detailed effect.`);
           if (!_sb || !_sb.userData || !_sb.userData.isSwitch) continue;
           try { stepSwitch(_sb); } catch (e) {}
         }
+        // ── NSI BIG SWITCH L3 #43 (bab 287): tuas bergeser sepanjang rel ──
+        for (let _bi = 0; _bi < _blocks.length; _bi++) {
+          const _bb2 = _blocks[_bi];
+          if (!_bb2 || !_bb2.userData || !_bb2.userData.isBigSwitch) continue;
+          try { stepBigSwitch(_bb2); } catch (e) {}
+        }
         // ── NSI HATCH (2026-10-09, dikoreksi 2026-10-10): ANIMASI MENGANGKAT ──
         // Engsel di x = HATCH_HINGE_X (tepi KIRI = titik TERJAUH dari gagang).
         // Daun berputar pada sumbu Z → sisi KANAN (tempat gagang) TERANGKAT ke atas.
@@ -17232,7 +17244,7 @@ Now you can apply Displacement for detailed effect.`);
         if (_doorHits.length > 0) {
           // Telusuri ke atas sampai menemukan block pintu (kalau kena anak mesh)
           let _d = _doorHits[0].object;
-          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin || _d.userData.isSwitch)) && _d.parent) _d = _d.parent;
+          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin || _d.userData.isSwitch || _d.userData.isBigSwitch)) && _d.parent) _d = _d.parent;
           // ── NSI SIGN (bab 222): klik saat DEKAT → MODAL EDIT TEKS ──
           // Jarak = user → Sign: mode avatar = posisi avatar; mode kamera =
           // posisi kamera. SIGN_EDIT_RANGE = 5 block (10 studs) — konstanta.
@@ -17321,6 +17333,21 @@ Now you can apply Displacement for detailed effect.`);
             // oleh stepSwitch (terukur: bohlam tidak menyala karena state lama).
             try { threeRef.current.binding && threeRef.current.binding.setSignal(_d, _nyala); } catch (e) {}
             return;   // klik switch hanya untuk toggle saklar
+          }
+          // ── NSI BIG SWITCH L3 #43 (bab 287) ──────────────────────────────
+          // Klik = toggle DAYA. Indikator + bola ujung tuas: MERAH (mati) ↔
+          // HIJAU (memberi daya); tuas bergeser sepanjang rel (animasi loop).
+          if (_d && _d.userData && _d.userData.isBigSwitch) {
+            const _bs = _d.userData.bs || (_d.userData.bs = {
+              on: false, z: BS_OFF_Z, target: BS_OFF_Z, lever: null, caps: null, indicator: null,
+            });
+            const _bsNyala = !_bs.on;
+            _bs.on = _bsNyala;
+            _bs.target = _bsNyala ? BS_ON_Z : BS_OFF_Z;
+            try { setBigSwitchState(THREE, _d, _bsNyala); } catch (e) {}
+            // bab 258/287: teruskan status daya ke OUTPUT ter-binding (OR).
+            try { threeRef.current.binding && threeRef.current.binding.setSignal(_d, _bsNyala); } catch (e) {}
+            return;   // klik big switch hanya untuk toggle daya
           }
         }
       }
@@ -17613,6 +17640,12 @@ Now you can apply Displacement for detailed effect.`);
             try { attachSwitchParts(THREE, block, false); }
             catch (e) { console.warn('[switch] bagian saklar gagal:', e && e.message); }
           }
+          // ── NSI BIG SWITCH L3 #43 (bab 287): tuas + indikator jadi ANAK
+          // mesh. Default saat ditaruh = MATI (MERAH), sama seperti Switch.
+          if (blockDef.slug === NSI_BS_SLUG) {
+            try { attachBigSwitchParts(THREE, block, false); }
+            catch (e) { console.warn('[big_switch] bagian gagal:', e && e.message); }
+          }
           // SCALE BUG 2 FIX: tiling awal (basis UV dicatat; scale 1,1,1 =
           // uv 0..1 — pemanggilan ini menyiapkan basis supaya drag scale
           // pertama langsung benar). Absolut semua block kubus.
@@ -17728,6 +17761,12 @@ Now you can apply Displacement for detailed effect.`);
             //    bukan tint tekstur (tint membuat SELURUH bodi ikut berwarna). ──
             if (slug === NSI_SW_SLUG) {
               try { paintSwitchLever(THREE, mesh, color); } catch (e) {}
+              return;
+            }
+            // ── BIG SWITCH (bab 287): cat hanya batang tuas; bodi/rel/kaki dan
+            //    indikator MERAH/HIJAU tidak boleh berubah. ──
+            if (slug === NSI_BS_SLUG) {
+              try { paintBigSwitchLever(THREE, mesh, color); } catch (e) {}
               return;
             }
             const isGlow = mats.some(m => m && m.userData && m.userData.isGlowBlock);
@@ -19201,6 +19240,12 @@ Now you can apply Displacement for detailed effect.`);
           dstUD.isSwitch = true;
           dstUD.sw = { on: !!_swS.on, angle: 0, target: 0, paddle: null, indicator: null };
         }
+        // bab 287: BIG SWITCH L3 #43 — status daya ikut ke hasil clone/mirror.
+        if (srcUD.isBigSwitch || srcUD.blockSlug === 'big_switch') {
+          const _bsS = srcUD.bs || { on: false };
+          dstUD.isBigSwitch = true;
+          dstUD.bs = { on: !!_bsS.on, z: 0, target: 0, lever: null, caps: null, indicator: null };
+        }
       };
       // ── FIX bab 164: helper deferred untuk jalur ghost otomatis
       // ── bab 222: pasang PLANE TEKS pada Sign hasil clone/mirror/ghost ──
@@ -19216,6 +19261,12 @@ Now you can apply Displacement for detailed effect.`);
           if (_slugS === 'switch' || _slugD === 'switch') {
             var _swNyala = !!(srcMesh && srcMesh.userData && srcMesh.userData.sw && srcMesh.userData.sw.on);
             attachSwitchParts(THREE, dstMesh, _swNyala);
+            return;
+          }
+          // bab 287: BIG SWITCH juga punya ANAK MESH (tuas + indikator).
+          if (_slugS === 'big_switch' || _slugD === 'big_switch') {
+            var _bsNyala = !!(srcMesh && srcMesh.userData && srcMesh.userData.bs && srcMesh.userData.bs.on);
+            attachBigSwitchParts(THREE, dstMesh, _bsNyala);
             return;
           }
           if (_slugS === 'locked_door' || _slugD === 'locked_door') {            var _ldA = 0;
@@ -19282,6 +19333,11 @@ Now you can apply Displacement for detailed effect.`);
             // bab 248: switch via addBlock juga MATI (MERAH) + siap toggle
             try { attachSwitchParts(THREE, b, false); }
             catch (e) { console.warn('[switch] addBlock bagian gagal:', e && e.message); }
+          }
+          if (slug === NSI_BS_SLUG) {
+            // bab 287: Big Switch via addBlock juga MATI (MERAH) + siap toggle
+            try { attachBigSwitchParts(THREE, b, false); }
+            catch (e) { console.warn('[big_switch] addBlock bagian gagal:', e && e.message); }
           }
           scene.add(b);
           threeRef.current.blocks.push(b);
@@ -19365,6 +19421,8 @@ Now you can apply Displacement for detailed effect.`);
           // bab 248: SWITCH L3 #40 — status nyala ikut snapshot (undo/redo,
           // dan semua jalur rebuild yang membaca restoreState).
           swOn: (b.userData && b.userData.sw) ? !!b.userData.sw.on : null,
+          // bab 287: BIG SWITCH — status daya ikut snapshot (undo/redo/load).
+          bsOn: (b.userData && b.userData.bs) ? !!b.userData.bs.on : null,
           stAngle: (b.userData && b.userData.st) ? b.userData.st.angle : null,
           // FIX bab 177: simpan TANDA sudut buka (peti hasil mirror = +2.06)
           stOpenAngle: (b.userData && b.userData.st && typeof b.userData.st.openAngle === 'number')
@@ -19455,6 +19513,12 @@ Now you can apply Displacement for detailed effect.`);
                 mat.userData = mat.userData || {};
                 mat.userData.paintColor = s.paintColor;
               }
+              else if (s.blockSlug === NSI_BS_SLUG) {
+                // BIG SWITCH: cat = batang tuas saja; indikator status tetap.
+                // Simpan hex — attachBigSwitchParts() yang repaint.
+                mat.userData = mat.userData || {};
+                mat.userData.paintColor = s.paintColor;
+              }
               else if (isSmoothBlock(s.blockSlug)) applySmoothColor(THREE, mat, s.blockSlug, s.paintColor);
               else applyTintToMaterial(THREE, mat, s.blockSlug, s.paintColor);
             } catch (e) {}
@@ -19499,6 +19563,12 @@ Now you can apply Displacement for detailed effect.`);
         if (s.blockSlug === 'switch' || s.swOn !== null && s.swOn !== undefined) {
           try { attachSwitchParts(THREE, block, s.swOn === true); }
           catch (e) { console.warn('[switch] restore bagian gagal:', e && e.message); }
+        }
+        // bab 287: BIG SWITCH — bangun ulang tuas + indikator dengan status
+        // daya tersimpan. Tanpa ini hasil undo/redo kehilangan tuas.
+        if (s.blockSlug === 'big_switch' || s.bsOn !== null && s.bsOn !== undefined) {
+          try { attachBigSwitchParts(THREE, block, s.bsOn === true); }
+          catch (e) { console.warn('[big_switch] restore bagian gagal:', e && e.message); }
         }
         // NSI HATCH: pulihkan status buka/tutup (sama seperti Door)
         if (s.blockSlug === 'hatch' || s.hatchAngle !== null && s.hatchAngle !== undefined) {

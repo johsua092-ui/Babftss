@@ -214,6 +214,10 @@ export const BLOCK_LIBRARY = [
   // bab 256: LIGHT BULB (NSI L3 #41, database pemilik) — 0.6 x 0.9 x 0.6 studs.
   // FASE 1 = model: bola kaca (alpha per-vertex) + leher + dudukan navy.
   { slug: 'light_bulb',        name: 'Light Bulb', label: 'Light Bulb', roughness: 0.18, metalness: 0.0, transparent: true, opacity: 1.0, nsi: true, nsiLevel: 3, nsiL3No: nsiL3No('Light Bulb') },
+  // bab 287: BIG SWITCH (NSI L3 #43, database pemilik) — 1.7 x 1.25 x 3 studs.
+  // Sumber daya: indikator MERAH = mati, HIJAU = memberi daya. Material unlit
+  // vertex-color (pola Switch #40).
+  { slug: 'big_switch',        name: 'Big Switch', label: 'Big Switch', roughness: 0.90, metalness: 0.0, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 3, nsiL3No: nsiL3No('Big Switch') },
 ];
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -1000,6 +1004,17 @@ export function makeBlockMaterial(THREE, slug) {
   // bab 256: LIGHT BULB — kaca transparan via alpha per-vertex (RGBA).
   if (slug === 'light_bulb') {
     return makeLightBulbMaterials(THREE);
+  }
+  // bab 287: BIG SWITCH — vertex color murni (unlit) agar bodi trapesium,
+  // rel, tuas, dan indikator merah/hijau terbaca tanpa cahaya scene.
+  if (slug === 'big_switch') {
+    // bab 288 R9: alur terbuka memperlihatkan dinding-dinding interior dari
+    // sudut tertentu; single-side membuat backface ter-cull → latar tampak
+    // sebagai "sliver putih". DoubleSide menutup celah pandang itu (0 piksel
+    // latar di dalam siluet, terukur dengan mask padat).
+    const mtl = makeCakeMaterials(THREE);
+    mtl.side = THREE.DoubleSide;
+    return mtl;
   }
   if (def.glow) {
     const mat = new THREE.MeshStandardMaterial({
