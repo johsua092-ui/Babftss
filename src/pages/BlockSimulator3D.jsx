@@ -67,6 +67,11 @@ import {
   NSI_BS_SLUG, BS_ON_Z, BS_OFF_Z, attachBigSwitchParts, setBigSwitchState,
   stepBigSwitch, paintBigSwitchLever,
 } from '../utils/nsiBigSwitch.js';
+// bab 295: Lever (NSI L3 #44) — bodi hitam + tuas krem, ujung merah/hijau.
+import {
+  NSI_LV_SLUG, LV_ON_TILT, LV_OFF_TILT, LV_BBOX,
+  attachLeverParts, setLeverState, stepLever, paintLeverBar,
+} from '../utils/nsiLever.js';
 // NSI (Non-Scalable Item) — 2026-10-04: geometri khusus (Wedge) + deteksi NSI.
 import { makeNsiGeometry, isNsi, NSI_WEDGE_COLOR, getNsiSize, hasFacing, makeFacingArrowGeometry, NSI_FACING_ARROW_COLOR, directionFromVector, NSI_FACING_DEFAULT_SLUG, getFacingArrowTopY, DOOR_HINGE_X, DOOR_OPEN_ANGLE, HATCH_HINGE_X, HATCH_OPEN_ANGLE, makeSmallTreasureLidGeometry, makeSmallTreasureFullGeometry, makeSmallTreasureBodyGeometry, ST_HINGE_Y, ST_HINGE_Z, ST_OPEN_ANGLE, makeMediumTreasureLidGeometry, makeMediumTreasureFullGeometry, makeMediumTreasureBodyGeometry, MT_HINGE_Y, MT_HINGE_Z, MT_OPEN_ANGLE, makeBigTreasureLidGeometry, makeBigTreasureFullGeometry, makeBigTreasureBodyGeometry, BT_HINGE_Y, BT_HINGE_Z, BT_OPEN_ANGLE, NSI_TC_SLUG,
   LP_LIGHT_Y, LP_LIGHT_COLOR, LP_LIGHT_INTENSITY, LP_LIGHT_DISTANCE, LP_LIGHT_DECAY,
@@ -16433,6 +16438,12 @@ Now you can apply Displacement for detailed effect.`);
           if (!_bb2 || !_bb2.userData || !_bb2.userData.isBigSwitch) continue;
           try { stepBigSwitch(_bb2); } catch (e) {}
         }
+        // ── NSI LEVER L3 #44 (bab 295): tuas berputar kiri ↔ kanan ──
+        for (let _li2 = 0; _li2 < _blocks.length; _li2++) {
+          const _lb2 = _blocks[_li2];
+          if (!_lb2 || !_lb2.userData || !_lb2.userData.isLever) continue;
+          try { stepLever(_lb2); } catch (e) {}
+        }
         // ── NSI HATCH (2026-10-09, dikoreksi 2026-10-10): ANIMASI MENGANGKAT ──
         // Engsel di x = HATCH_HINGE_X (tepi KIRI = titik TERJAUH dari gagang).
         // Daun berputar pada sumbu Z → sisi KANAN (tempat gagang) TERANGKAT ke atas.
@@ -16806,7 +16817,9 @@ Now you can apply Displacement for detailed effect.`);
       // bbox MODEL NYATA (SW_BBOX). Pakai plafon = pusat melayang
       // 0.275 − 0.1638 = 0.111 block di atas permukaan. Item lain: plafon =
       // geometrinya sendiri → NOL regresi.
-      const _halfSrc = (selectedBlockTypeRef.current === NSI_SW_SLUG) ? SW_BBOX : _nsiSz0;
+      const _halfSrc = (selectedBlockTypeRef.current === NSI_SW_SLUG) ? SW_BBOX
+        : (selectedBlockTypeRef.current === NSI_LV_SLUG) ? LV_BBOX
+        : _nsiSz0;
       const _hx = _halfSrc[0] / 2, _hy = _halfSrc[1] / 2, _hz = _halfSrc[2] / 2;
       const _ghMesh = threeRef.current && threeRef.current.ghostBlock;
       const _ghQ = _ghMesh ? _ghMesh.quaternion : null;
@@ -17244,7 +17257,7 @@ Now you can apply Displacement for detailed effect.`);
         if (_doorHits.length > 0) {
           // Telusuri ke atas sampai menemukan block pintu (kalau kena anak mesh)
           let _d = _doorHits[0].object;
-          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin || _d.userData.isSwitch || _d.userData.isBigSwitch)) && _d.parent) _d = _d.parent;
+          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin || _d.userData.isSwitch || _d.userData.isBigSwitch || _d.userData.isLever)) && _d.parent) _d = _d.parent;
           // ── NSI SIGN (bab 222): klik saat DEKAT → MODAL EDIT TEKS ──
           // Jarak = user → Sign: mode avatar = posisi avatar; mode kamera =
           // posisi kamera. SIGN_EDIT_RANGE = 5 block (10 studs) — konstanta.
@@ -17348,6 +17361,21 @@ Now you can apply Displacement for detailed effect.`);
             // bab 258/287: teruskan status daya ke OUTPUT ter-binding (OR).
             try { threeRef.current.binding && threeRef.current.binding.setSignal(_d, _bsNyala); } catch (e) {}
             return;   // klik big switch hanya untuk toggle daya
+          }
+          // ── NSI LEVER L3 #44 (bab 295) ──────────────────────────────────
+          // Klik = toggle. Ujung tuas MERAH (mati) ↔ HIJAU (memberi daya);
+          // tuas berputar kiri/kanan (animasi loop stepLever).
+          if (_d && _d.userData && _d.userData.isLever) {
+            const _lv2 = _d.userData.lv || (_d.userData.lv = {
+              on: false, angle: LV_OFF_TILT, target: LV_OFF_TILT,
+              group: null, bar: null, tip: null, colorShown: false, pendingColor: null,
+            });
+            const _lvNyala = !_lv2.on;
+            _lv2.on = _lvNyala;
+            _lv2.target = _lvNyala ? LV_ON_TILT : LV_OFF_TILT;
+            try { setLeverState(THREE, _d, _lvNyala); } catch (e) {}
+            try { threeRef.current.binding && threeRef.current.binding.setSignal(_d, _lvNyala); } catch (e) {}
+            return;   // klik lever hanya untuk toggle
           }
         }
       }
@@ -17646,6 +17674,11 @@ Now you can apply Displacement for detailed effect.`);
             try { attachBigSwitchParts(THREE, block, false); }
             catch (e) { console.warn('[big_switch] bagian gagal:', e && e.message); }
           }
+          // ── NSI LEVER L3 #44 (bab 295): tuas jadi ANAK group; default MATI.
+          if (blockDef.slug === NSI_LV_SLUG) {
+            try { attachLeverParts(THREE, block, false); }
+            catch (e) { console.warn('[lever] bagian gagal:', e && e.message); }
+          }
           // SCALE BUG 2 FIX: tiling awal (basis UV dicatat; scale 1,1,1 =
           // uv 0..1 — pemanggilan ini menyiapkan basis supaya drag scale
           // pertama langsung benar). Absolut semua block kubus.
@@ -17767,6 +17800,11 @@ Now you can apply Displacement for detailed effect.`);
             //    indikator MERAH/HIJAU tidak boleh berubah. ──
             if (slug === NSI_BS_SLUG) {
               try { paintBigSwitchLever(THREE, mesh, color); } catch (e) {}
+              return;
+            }
+            // ── LEVER (bab 295): cat hanya batang tuas; ujung merah/hijau tetap.
+            if (slug === NSI_LV_SLUG) {
+              try { paintLeverBar(THREE, mesh, color); } catch (e) {}
               return;
             }
             const isGlow = mats.some(m => m && m.userData && m.userData.isGlowBlock);
@@ -19246,6 +19284,12 @@ Now you can apply Displacement for detailed effect.`);
           dstUD.isBigSwitch = true;
           dstUD.bs = { on: !!_bsS.on, z: 0, target: 0, lever: null, caps: null, indicator: null };
         }
+        // bab 295: LEVER L3 #44 — status tuas ikut clone/mirror.
+        if (srcUD.isLever || srcUD.blockSlug === 'lever') {
+          const _lvS = srcUD.lv || { on: false };
+          dstUD.isLever = true;
+          dstUD.lv = { on: !!_lvS.on, angle: 0, target: 0, group: null, bar: null, tip: null };
+        }
       };
       // ── FIX bab 164: helper deferred untuk jalur ghost otomatis
       // ── bab 222: pasang PLANE TEKS pada Sign hasil clone/mirror/ghost ──
@@ -19267,6 +19311,12 @@ Now you can apply Displacement for detailed effect.`);
           if (_slugS === 'big_switch' || _slugD === 'big_switch') {
             var _bsNyala = !!(srcMesh && srcMesh.userData && srcMesh.userData.bs && srcMesh.userData.bs.on);
             attachBigSwitchParts(THREE, dstMesh, _bsNyala);
+            return;
+          }
+          // bab 295: LEVER juga punya ANAK group (tuas + ujung).
+          if (_slugS === 'lever' || _slugD === 'lever') {
+            var _lvNyala = !!(srcMesh && srcMesh.userData && srcMesh.userData.lv && srcMesh.userData.lv.on);
+            attachLeverParts(THREE, dstMesh, _lvNyala);
             return;
           }
           if (_slugS === 'locked_door' || _slugD === 'locked_door') {            var _ldA = 0;
@@ -19338,6 +19388,11 @@ Now you can apply Displacement for detailed effect.`);
             // bab 287: Big Switch via addBlock juga MATI (MERAH) + siap toggle
             try { attachBigSwitchParts(THREE, b, false); }
             catch (e) { console.warn('[big_switch] addBlock bagian gagal:', e && e.message); }
+          }
+          if (slug === NSI_LV_SLUG) {
+            // bab 295: Lever via addBlock juga MATI (MERAH) + siap toggle
+            try { attachLeverParts(THREE, b, false); }
+            catch (e) { console.warn('[lever] addBlock bagian gagal:', e && e.message); }
           }
           scene.add(b);
           threeRef.current.blocks.push(b);
@@ -19423,6 +19478,8 @@ Now you can apply Displacement for detailed effect.`);
           swOn: (b.userData && b.userData.sw) ? !!b.userData.sw.on : null,
           // bab 287: BIG SWITCH — status daya ikut snapshot (undo/redo/load).
           bsOn: (b.userData && b.userData.bs) ? !!b.userData.bs.on : null,
+          // bab 295: LEVER — status tuas ikut snapshot.
+          lvOn: (b.userData && b.userData.lv) ? !!b.userData.lv.on : null,
           stAngle: (b.userData && b.userData.st) ? b.userData.st.angle : null,
           // FIX bab 177: simpan TANDA sudut buka (peti hasil mirror = +2.06)
           stOpenAngle: (b.userData && b.userData.st && typeof b.userData.st.openAngle === 'number')
@@ -19519,6 +19576,11 @@ Now you can apply Displacement for detailed effect.`);
                 mat.userData = mat.userData || {};
                 mat.userData.paintColor = s.paintColor;
               }
+              else if (s.blockSlug === NSI_LV_SLUG) {
+                // LEVER: cat = batang tuas saja; ujung merah/hijau tetap.
+                mat.userData = mat.userData || {};
+                mat.userData.paintColor = s.paintColor;
+              }
               else if (isSmoothBlock(s.blockSlug)) applySmoothColor(THREE, mat, s.blockSlug, s.paintColor);
               else applyTintToMaterial(THREE, mat, s.blockSlug, s.paintColor);
             } catch (e) {}
@@ -19569,6 +19631,11 @@ Now you can apply Displacement for detailed effect.`);
         if (s.blockSlug === 'big_switch' || s.bsOn !== null && s.bsOn !== undefined) {
           try { attachBigSwitchParts(THREE, block, s.bsOn === true); }
           catch (e) { console.warn('[big_switch] restore bagian gagal:', e && e.message); }
+        }
+        // bab 295: LEVER — bangun ulang group tuas dengan status tersimpan.
+        if (s.blockSlug === 'lever' || s.lvOn !== null && s.lvOn !== undefined) {
+          try { attachLeverParts(THREE, block, s.lvOn === true); }
+          catch (e) { console.warn('[lever] restore bagian gagal:', e && e.message); }
         }
         // NSI HATCH: pulihkan status buka/tutup (sama seperti Door)
         if (s.blockSlug === 'hatch' || s.hatchAngle !== null && s.hatchAngle !== undefined) {

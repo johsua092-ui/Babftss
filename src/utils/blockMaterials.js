@@ -218,6 +218,9 @@ export const BLOCK_LIBRARY = [
   // Sumber daya: indikator MERAH = mati, HIJAU = memberi daya. Material unlit
   // vertex-color (pola Switch #40).
   { slug: 'big_switch',        name: 'Big Switch', label: 'Big Switch', roughness: 0.90, metalness: 0.0, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 3, nsiL3No: nsiL3No('Big Switch') },
+  // bab 295: LEVER (NSI L3 #44, database pemilik) — 3.3 x 3.3 x 0.8 studs.
+  // Bodi hitam + tuas krem; ujung MERAH = mati, HIJAU = memberi daya.
+  { slug: 'lever',             name: 'Lever', label: 'Lever', roughness: 0.90, metalness: 0.0, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 3, nsiL3No: nsiL3No('Lever') },
 ];
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -1012,6 +1015,12 @@ export function makeBlockMaterial(THREE, slug) {
     // sudut tertentu; single-side membuat backface ter-cull → latar tampak
     // sebagai "sliver putih". DoubleSide menutup celah pandang itu (0 piksel
     // latar di dalam siluet, terukur dengan mask padat).
+    const mtl = makeCakeMaterials(THREE);
+    mtl.side = THREE.DoubleSide;
+    return mtl;
+  }
+  // bab 295: LEVER — vertex color unlit + DoubleSide (slot terbuka).
+  if (slug === 'lever') {
     const mtl = makeCakeMaterials(THREE);
     mtl.side = THREE.DoubleSide;
     return mtl;
