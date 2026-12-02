@@ -506,8 +506,15 @@ export function attachSwitchParts(THREE, block, on) {
     block.add(paddle);
   }
   block.userData.isSwitch = true;
+  // BAB 300: `onAngle`/`offAngle` = sudut TUJUAN per blok, bukan konstanta.
+  // AKAR: blok hasil cermin punya sudut bertanda BERBALIK (−0,5236 / −2,618).
+  // Handler klik yang memakai konstanta absolut membuat tuas melompat ke
+  // orientasi tak-tercermin. Dengan target per blok, klik pada blok hasil
+  // cermin tetap bergerak di sisi yang benar. Blok normal: nilai sama dengan
+  // konstanta → perilaku lama UTUH.
   block.userData.sw = { on: !!on, angle: on ? SW_ON_TILT : SW_OFF_TILT,
-                        target: on ? SW_ON_TILT : SW_OFF_TILT, paddle, indicator: null };
+                        target: on ? SW_ON_TILT : SW_OFF_TILT, paddle, indicator: null,
+                        onAngle: SW_ON_TILT, offAngle: SW_OFF_TILT };
   setSwitchIndicator(THREE, block, !!on);
   // Warna cat yang pernah diterapkan ikut dipulihkan: fungsi ini membangun
   // ULANG geometri (kubah + bilah), jadi tanpa repaint warna cat akan hilang

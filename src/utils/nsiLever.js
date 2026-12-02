@@ -371,10 +371,12 @@ export function attachLeverParts(THREE, block, on) {
   block.add(group);
 
   block.userData.isLever = true;
+  // BAB 300: `onAngle`/`offAngle` per blok (blok hasil cermin bertanda balik).
   block.userData.lv = {
     on: !!on, angle: on ? LV_ON_TILT : LV_OFF_TILT,
     target: on ? LV_ON_TILT : LV_OFF_TILT,
     colorShown: !!on, pendingColor: null,
+    onAngle: LV_ON_TILT, offAngle: LV_OFF_TILT,
     group, bar, tip,
   };
 
@@ -387,7 +389,10 @@ export function setLeverState(THREE, block, on) {
   const st = block && block.userData && block.userData.lv;
   if (!st) return;
   st.on = !!on;
-  st.target = on ? LV_ON_TILT : LV_OFF_TILT;
+  // BAB 300: target per blok (blok hasil cermin punya tanda berlawanan).
+  st.target = on
+    ? (typeof st.onAngle === 'number' ? st.onAngle : LV_ON_TILT)
+    : (typeof st.offAngle === 'number' ? st.offAngle : LV_OFF_TILT);
   st.pendingColor = !!on;
   if (Math.abs(st.angle - st.target) < 1e-6) {
     _recolor(THREE, st.tip && st.tip.geometry, on ? LV_GREEN : LV_RED);

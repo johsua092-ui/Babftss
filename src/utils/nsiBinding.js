@@ -297,7 +297,66 @@ export function createBindingSystem(THREE, opts = {}) {
     to.addScaledVector(dir, ext);
   }
 
+  // ══════════════════════════════════════════════════════════════════════
+  // BAB 299 — SATU SUMBER KEBENARAN STATUS INPUT (laporan pemilik 2026-12-02)
+  // ══════════════════════════════════════════════════════════════════════
+  // AKAR BUG: status ON hidup di DUA tempat — `userData` blok (visual) dan
+  // `signals` (logika). Clone/mirror hanya menyalin yang visual, sehingga
+  // input yang TERLIHAT hijau bisa tidak dikenal sistem → bohlam MATI.
+  // ATURAN BARU (generik, berlaku untuk NSI/output masa depan):
+  //   1. `signals` tetap sumber utama bila ada.
+  //   2. Bila belum ada, status DIBACA dari blok itu sendiri lewat pemindai
+  //      generik: setiap objek di `userData` yang punya properti `on` boolean
+  //      (sw/bs/lv/... apa pun namanya) dianggap status input.
+  //   3. NSI masa depan dengan bentuk state eksotis cukup mendaftarkan
+  //      pembaca lewat `registerInputStateReader(fn)`; tanpa itu pun sudah
+  //      tertangani asalkan state-nya `{ on: boolean }`.
+  // Tidak ada slug hardcode di sini → tidak ada tipe output baru yang
+  // otomatis mewarisi bug ini.
+  const inputStateReaders = [];   // fn(block) -> boolean | undefined
+  function registerInputStateReader(fn) {
+    if (typeof fn === 'function' && inputStateReaders.indexOf(fn) < 0) inputStateReaders.push(fn);
+  }
+
+  function readBlockState(block) {
+    if (!block) return undefined;
+    for (let i = 0; i < inputStateReaders.length; i++) {
+      try {
+        const v = inputStateReaders[i](block);
+        if (typeof v === 'boolean') return v;
+      } catch (e) {}
+    }
+    const ud = block.userData;
+    if (!ud) return undefined;
+    for (const k in ud) {
+      if (!Object.prototype.hasOwnProperty.call(ud, k)) continue;
+      const v = ud[k];
+      if (v && typeof v === 'object' && typeof v.on === 'boolean') return v.on;
+    }
+    return undefined;
+  }
+
+  /** Adopsi status blok ke `signals` bila belum tercatat. Idempoten. */
+  function adoptSignal(block) {
+    if (!block) return undefined;
+    if (signals.has(block.uuid)) return signals.get(block.uuid);
+    const s = readBlockState(block);
+    if (typeof s === 'boolean') {
+      signals.set(block.uuid, s);
+      return s;
+    }
+    return undefined;
+  }
+
+  /** Status efektif: peta dulu, lalu blok (adopsi otomatis). */
+  function effectiveSignal(block) {
+    if (!block) return false;
+    if (signals.has(block.uuid)) return !!signals.get(block.uuid);
+    return !!adoptSignal(block);
+  }
+
   function startWire(input, output) {
+    adoptSignal(input);   // BAB 299: input yang ON saat disambung langsung terbaca
     const ip = new THREE.Vector3(); input.getWorldPosition(ip);
     const op = new THREE.Vector3(); output.getWorldPosition(op);
     const from = anchor(input, op);
@@ -311,10 +370,66 @@ export function createBindingSystem(THREE, opts = {}) {
     return rec;
   }
 
+  // ══════════════════════════════════════════════════════════════════════
+  // BAB 298 — CLONE/MIRROR GRAF BINDING
+  // ══════════════════════════════════════════════════════════════════════
+  // RUMUS MUTLAK: edge (u,v) disalin HANYA bila u dan v keduanya ada di M
+  // (M = Map uuidLama -> blockBaru untuk blok yang benar-benar diduplikasi).
+  // Edge dengan tepat satu ujung di M dihitung `cut`; edge di luar seleksi
+  // diabaikan. Satu lintasan O(|E|), lookup Map O(1), tanpa nested loop.
+  // Notifikasi (di app) hanya informasi — fungsi ini tidak memaksa apa pun.
+  function cloneConnections(M) {
+    if (!M || !M.size) return { copied: 0, cut: 0, total: 0, adopted: 0, msGraph: 0 };
+    // FASE 0 (BAB 299): STATUS dulu, kabel belakangan. Setiap blok hasil yang
+    // berperan INPUT/BOTH mewarisi status dari userData hasil duplikasi —
+    // BERLAKU JUGA saat belum ada kabel sama sekali. Inilah akar laporan
+    // pemilik: "input hijau hasil clone disambung ke output → bohlam mati".
+    let adopted = 0;
+    for (const nb of M.values()) {
+      if (!nb || bindRoleOf(nb) === BIND_ROLE_OUTPUT) continue;
+      if (signals.has(nb.uuid)) continue;
+      const s = readBlockState(nb);
+      if (typeof s === 'boolean') { signals.set(nb.uuid, s); adopted++; }
+    }
+    if (!wires.length) return { copied: 0, cut: 0, total: 0, adopted, msGraph: 0 };
+    const snapshot = wires.slice();          // jangan iterasi kabel baru
+    const existing = new Set();
+    for (const w of snapshot) existing.add(w.inputId + '|' + w.outputId);
+    const pairs = [];
+    let cut = 0;
+    // FASE 1 (graf): filter + pemetaan identitas saja. Diukur terpisah.
+    const _t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    for (const w of snapshot) {
+      const a = M.has(w.inputId), b = M.has(w.outputId);
+      if (a && b) {
+        const ni = M.get(w.inputId), no = M.get(w.outputId);
+        if (!ni || !no) continue;
+        const key = ni.uuid + '|' + no.uuid;
+        if (existing.has(key)) continue;      // idempoten per pasangan
+        existing.add(key);
+        pairs.push([ni, no, w]);
+      } else if (a || b) {
+        cut++;
+      }
+    }
+    const _t1 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    // FASE 2 (mesh): baru buat kabel setelah rencana graf final.
+    for (const [ni, no, w] of pairs) {
+      startWire(ni, no);
+      // Status saklar ikut: clone INPUT yang ON tetap ON.
+      if (signals.has(w.inputId)) signals.set(ni.uuid, signals.get(w.inputId));
+    }
+    if (pairs.length) refreshOutputs();
+    return { copied: pairs.length, cut, total: snapshot.length, adopted, msGraph: +(_t1 - _t0).toFixed(2) };
+  }
+
   /** Status gabungan output: OR dari SEMUA input yang terhubung (kontrak logika). */
   function outputOnFor(outputId) {
     for (const w of wires) {
-      if (w.outputId === outputId && signals.get(w.inputId)) return true;
+      if (w.outputId !== outputId) continue;
+      // BAB 299: status dibaca efektif (peta → blok) supaya input hasil
+      // clone/mirror yang ON tidak pernah dianggap mati.
+      if (w.from ? effectiveSignal(w.from) : signals.get(w.inputId) === true) return true;
     }
     return false;
   }
@@ -448,7 +563,7 @@ export function createBindingSystem(THREE, opts = {}) {
   }
 
   function signalOf(inputBlock) {
-    return !!signals.get(inputBlock.uuid);
+    return effectiveSignal(inputBlock);
   }
 
   function isConnectedInput(block) {
@@ -816,7 +931,7 @@ export function createBindingSystem(THREE, opts = {}) {
     enable, disable, hover, click, toggleSwitch, setSignal, signalOf, isConnectedInput,
     update, dispose, resetWires, refreshOutputs,
     selectFromBox, selectRoleFromBox, clearPendingSelection, selectionInfo,
-    clearAllBindings,
+    clearAllBindings, cloneConnections, registerInputStateReader,
     get enabled() { return enabled; },
     get wireCount() { return wires.length; },
     get selectedInput() { return pending; },

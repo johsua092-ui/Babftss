@@ -38,7 +38,7 @@ import { makeSixArrows, hideTranslateHelperLines, hideHelperLinesInvisible, enab
 import { restyleRotateGizmo } from '../utils/gizmoRotateRings.js';
 import { restyleScaleGizmoBalls, setScaleWorldAlign, getScaleWorldAlign } from '../utils/gizmoScaleBalls.js';
 import { getBlocksInScreenRect, MARQUEE_COLOR_BY_TOOL, evaluatePinchSelectBox, getSelectionPivot } from '../utils/marqueeSelect.js';
-import { applyMirrorGlass, applyMirrorGlassAxis, mirrorQuaternionX, mirrorQuaternionAxis, bakeMirrorIntoGeometry } from '../utils/mirrorGhost.js';
+import { applyMirrorGlass, applyMirrorGlassAxis, mirrorQuaternionX, mirrorQuaternionAxis, bakeMirrorIntoGeometry, pickVisibleMirrorAxis, setMirrorBakeHook } from '../utils/mirrorGhost.js';
 import {
   attachDeleteWireframe, attachPaintedFrame, detachDeleteWireframe,
   disposeDeleteWireframeMaterial, setDeleteWireframeResolution,
@@ -247,7 +247,19 @@ function mirrorAxisFromQuat(q) {
     return (Math.abs(vx) > Math.abs(vz)) ? 'x' : 'z';
   } catch (e) { return 'z'; }   // default Z = arah hadap umum → arah pasti berbalik
 }
-// FIX (2026-10-01, laporan user): modal "+" memakai ICON + JUDUL tool masing-masing.
+// ── BAB 300: pemilih sumbu FINAL. `mirrorAxisFromQuat` tetap dipakai sebagai
+// USULAN (sumbu arah hadap), lalu `pickVisibleMirrorAxis` memeriksa apakah
+// bentuk blok benar-benar asimetris pada sumbu itu. Tanpa langkah ini, NSI
+// yang simetris pada sumbu arah hadap (Switch, Lever) menghasilkan bentuk
+// IDENTIK dengan clone → user melihat "mirror-nya tidak jalan".
+function mirrorAxisFor(mesh, q) {
+  const prefer = mirrorAxisFromQuat(q);
+  try {
+    return pickVisibleMirrorAxis(mesh, prefer);
+  } catch (e) {
+    return prefer;
+  }
+}
 // Icon = ikon tool yg sama dgn tombol Build Tools. Judul: move/clone/mirror =
 // "Move Number" (permintaan user: "bukan scale number melainkan move number").
 const TOOL_MODAL_ICON = {
@@ -266,6 +278,111 @@ const TOOL_MODAL_TITLE = {
 //   • tidak bergantung ukuran canvas / DPI.
 const GHOST_MIN_TRAVEL = 0.02;   // unit (dunia) — geser minimum agar dianggap drag
 const GHOST_MIN_ANGLE  = 0.01;   // radian (~0.57 degree) untuk mode rotate
+
+// ── BAB 299 (laporan pemilik 2026-12-02): STATUS NSI IKUT SAAT CLONE/MIRROR ──
+// Bug fatal: input yang sudah ON (hijau) di-clone/mirror tetap TERLIHAT hijau,
+// tetapi sistem Binding tidak tahu statusnya → saat disambung ke output,
+// bohlam MATI. Dua akar: (1) anak NSI (tuas/paddle/indikator) tidak pernah
+// dibangun ulang pada hasil duplikasi; (2) `signals` Binding tidak disalin
+// (kini ditutup di nsiBinding.js BAB 299 — sumber kebenaran tunggal).
+// REGISTRI (bukan if/else): setiap NSI baru cukup mendaftarkan satu builder di
+// sini → otomatis ikut di SEMUA jalur clone/mirror (otomatis, klik, multi).
+// Builder WAJIB idempoten (boleh dipanggil berulang pada mesh yang sama).
+const CLONE_PART_BUILDERS = {
+  switch: (THREE, dst, on) => attachSwitchParts(THREE, dst, on),
+  big_switch: (THREE, dst, on) => attachBigSwitchParts(THREE, dst, on),
+  lever: (THREE, dst, on) => attachLeverParts(THREE, dst, on),
+};
+function registerClonePartBuilder(slug, fn) {
+  if (typeof slug === 'string' && slug && typeof fn === 'function') {
+    CLONE_PART_BUILDERS[slug] = fn;
+  }
+}
+function attachClonedNsiParts(THREE, src, dst) {
+  try {
+    const udS = src && src.userData;
+    const slug = udS ? (udS.blockSlug || udS.slug || '') : '';
+    if (!slug || !dst) return;
+    const build = CLONE_PART_BUILDERS[slug];
+    if (!build) return;
+    // Status dibaca dari userData sumber dengan pemindai generik `{on:boolean}`
+    // (sama seperti nsiBinding) → NSI baru tidak perlu ubah helper ini.
+    let on = false;
+    for (const k in udS) {
+      if (!Object.prototype.hasOwnProperty.call(udS, k)) continue;
+      const v = udS[k];
+      if (v && typeof v === 'object' && typeof v.on === 'boolean') { on = v.on; break; }
+    }
+    build(THREE, dst, !!on);
+  } catch (e) { /* jangan gagalkan clone/mirror */ }
+}
+
+// ── BAB 300 (laporan pemilik 2026-12-02): "mau mirror kok kayak clone" ──
+// Setelah `bakeMirrorIntoGeometry`, transform ANAK sudah berubah tanda, tetapi
+// state animasi (`sw.angle` / `lv.angle` / `bs.z`) masih nilai LAMA. Loop
+// `stepSwitch/stepLever/stepBigSwitch` menulis balik state itu tiap frame →
+// cermin HILANG beberapa frame kemudian.
+// FIX: turunkan ulang state dari transform anak HASIL BAKE. Generik: NSI baru
+// cukup mendaftarkan pembaca/penulis state lewat MIRROR_STATE_SYNC.
+const MIRROR_STATE_SYNC = {
+  // (THREE, block, axis) -> void; membaca transform anak yang sudah di-bake.
+  // ⚠️ WAJIB sekaligus memperbarui `onAngle/offAngle` (atau onZ/offZ):
+  // tanpa itu, klik berikutnya memakai target lama yang TAK-tercermin dan
+  // tuas melompat ke orientasi salah (terukur: switch −2,618 → −0,5236).
+  // ATURAN TANDA (turunan konjugasi S·R·S, terukur):
+  //   rotasi mengelilingi z  → cermin sumbu x: NEGASI · cermin sumbu z: TETAP
+  //   translasi sepanjang z  → cermin sumbu z: NEGASI · cermin sumbu x: TETAP
+  switch: (THREE, block, axis) => {
+    const st = block.userData && block.userData.sw;
+    if (!st || !st.paddle) return;
+    const a = st.paddle.rotation.z;
+    st.angle = a;
+    st.target = a;
+    st.tw = null;
+    st.pendingColor = null;
+    const flip = (axis === 'x') ? -1 : 1;
+    st.onAngle = flip * SW_ON_TILT;
+    st.offAngle = flip * SW_OFF_TILT;
+  },
+  lever: (THREE, block, axis) => {
+    const st = block.userData && block.userData.lv;
+    if (!st || !st.group) return;
+    const a = st.group.rotation.z;
+    st.angle = a;
+    st.target = a;
+    st.tw = null;
+    st.pendingColor = null;
+    const flip = (axis === 'x') ? -1 : 1;
+    st.onAngle = flip * LV_ON_TILT;
+    st.offAngle = flip * LV_OFF_TILT;
+  },
+  big_switch: (THREE, block, axis) => {
+    const st = block.userData && block.userData.bs;
+    if (!st || !st.lever) return;
+    const z = st.lever.position.z;
+    st.z = z;
+    st.target = z;
+    st.tw = null;
+    st.pendingColor = null;
+    const flip = (axis === 'z') ? -1 : 1;
+    st.onZ = flip * BS_ON_Z;
+    st.offZ = flip * BS_OFF_Z;
+  },
+};
+function registerMirrorStateSync(slug, fn) {
+  if (typeof slug === 'string' && slug && typeof fn === 'function') {
+    MIRROR_STATE_SYNC[slug] = fn;
+  }
+}
+function syncMirrorStateAfterBake(THREE, block, axis) {
+  try {
+    const ud = block && block.userData;
+    const slug = ud ? (ud.blockSlug || ud.slug || '') : '';
+    if (!slug) return;
+    const fn = MIRROR_STATE_SYNC[slug];
+    if (fn) fn(THREE, block, axis);
+  } catch (e) { /* jangan gagalkan jalur mirror */ }
+}
 
 // ══ bab 230 — NSI PUMPKIN: toggle muka + cahaya sorot ══
 // Default TANPA muka (labu polos). Klik ganjil = muka + SpotLight menyala ke
@@ -1100,7 +1217,7 @@ export default function BlockSimulator3D({ setPage }) {
             ghost.position.copy(sourceBlock.position);
             if (tool === 'mirror') {
               // FIX bab 166: sumbu = arah hadap → arah SELALU berbalik (dulu X hardcode).
-              applyMirrorGlassAxis(ghost, sourceBlock, mirrorAxisFromQuat(sourceBlock.quaternion));
+              applyMirrorGlassAxis(ghost, sourceBlock, mirrorAxisFor(sourceBlock, sourceBlock.quaternion));
             } else {
               ghost.rotation.copy(sourceBlock.rotation);
               ghost.scale.copy(sourceBlock.scale);
@@ -1131,8 +1248,10 @@ export default function BlockSimulator3D({ setPage }) {
       try { if (threeRef.current.syncDoorUserDataFn) threeRef.current.syncDoorUserDataFn(sourceBlock.userData, ghost.userData); } catch (e) {}
       try { if (threeRef.current.attachStLidFn) threeRef.current.attachStLidFn(THREE, sourceBlock, ghost); } catch (e) {}
       try { if (threeRef.current.attachSignPlaneFn) threeRef.current.attachSignPlaneFn(THREE, sourceBlock, ghost); } catch (e) {}
+      // bab 299: bangun ulang bagian NSI (tuas/paddle/indikator) SEBELUM bake.
+      attachClonedNsiParts(THREE, sourceBlock, ghost);
               try {
-                const _axG = mirrorAxisFromQuat(sourceBlock.quaternion);
+                const _axG = mirrorAxisFor(sourceBlock, sourceBlock.quaternion);
                 ghost.scale[_axG] = -Math.abs(ghost.scale[_axG]);
                 bakeMirrorIntoGeometry(ghost, _axG);
               } catch (e) {}
@@ -1144,6 +1263,8 @@ export default function BlockSimulator3D({ setPage }) {
               // sudah benar → dua jalur beda hasil = teks hilang di jalur
               // otomatis. Sekarang disamakan.
               try { if (threeRef.current.attachSignPlaneFn) threeRef.current.attachSignPlaneFn(THREE, sourceBlock, ghost); } catch (e) {}
+              // bab 299: clone otomatis juga wajib membawa bagian NSI + status.
+              attachClonedNsiParts(THREE, sourceBlock, ghost);
             }
             scene.add(ghost);
             threeRef.current.blocks.push(ghost);
@@ -1213,7 +1334,7 @@ export default function BlockSimulator3D({ setPage }) {
             try {
               if (tool === 'mirror') {
                 // FIX bab 166: sumbu = arah hadap → arah SELALU berbalik.
-                const _axM = mirrorAxisFromQuat(srcOrigin.quaternion);
+                const _axM = mirrorAxisFor(sourceBlock, srcOrigin.quaternion);
                 mirrorQuaternionAxis(sourceBlock.quaternion, srcOrigin.quaternion, _axM);
                 sourceBlock.scale.copy(srcOrigin.scale);
                 sourceBlock.scale[_axM] = -sourceBlock.scale[_axM]; // kaca sejati det −1
@@ -15227,6 +15348,8 @@ Now you can apply Displacement for detailed effect.`);
               } catch (e) {}
               threeRef.current.dissolveSelectionGroup();   // bongkar group (block asal tetap)
               const _newBlocks = [];
+              // bab 298: peta identitas blok lama -> baru untuk penyalinan kabel.
+              const _oldToNew = new Map();
               _mc.items.forEach((it) => {
                 const src = it.src;
                 // ── FIX (2026-10-01): posisi duplikat = worldPos + deltaGroup. ──
@@ -15280,6 +15403,8 @@ Now you can apply Displacement for detailed effect.`);
                 try { syncDoorUserData(src.userData, dup.userData); } catch (e) {}
                 try { attachStLid(THREE, src, dup); } catch (e) {}
                 try { attachSignPlane(THREE, src, dup); } catch (e) {}
+                // BAB 299: jalur MULTI juga wajib bangun ulang bagian NSI + state.
+                attachClonedNsiParts(THREE, src, dup);
                 // ── FIX bab 174: BAKE paling akhir (setelah tutup tersalin) ──
                 if (_tool === 'mirror') {
                   try {
@@ -15299,6 +15424,7 @@ Now you can apply Displacement for detailed effect.`);
                 threeRef.current.blocks.push(dup);
                 try { registerBlockMeta(THREE, dup); } catch (e) {}
                 _newBlocks.push(dup);
+                _oldToNew.set(src.uuid, dup);
                 // 2) BARU kembalikan block ASLI ke posisi/rotasi/scale AWAL
                 //    (setelah dissolve, block di SCENE → pakai WORLD position;
                 //     TERUKUR: localPos membuat asli nyasar dekat origin)
@@ -15313,6 +15439,13 @@ Now you can apply Displacement for detailed effect.`);
                 try { setBlockHighlightRef.current(src, 'none'); } catch (e) {}
                 try { if (threeRef.current.unhighlightSelectedFn) threeRef.current.unhighlightSelectedFn(src); } catch (e) {}
               });
+              // ── BAB 298: kabel ikut hanya bila KEDUA ujung ada di seleksi ──
+              let _bindStat = null;
+              try {
+                if (threeRef.current.binding && _oldToNew.size) {
+                  _bindStat = threeRef.current.binding.cloneConnections(_oldToNew);
+                }
+              } catch (e) { console.warn('[bab298] clone koneksi gagal:', e && e.message); }
               // Seleksi = block hasil gandaan
               threeRef.current.selectedBlocks.clear();
               _newBlocks.forEach(b => {
@@ -15325,7 +15458,11 @@ Now you can apply Displacement for detailed effect.`);
               setBlockCount(threeRef.current.blocks.length);
               if (threeRef.current.recordHistory) threeRef.current.recordHistory();
               try { refreshAllMeta(THREE, threeRef.current.blocks); } catch (e) {}
-              toast.success(_tool === 'mirror' ? 'Block di-mirror (multi-select)' : 'Block di-clone (multi-select)');
+              const _bindMsg = (_bindStat && (_bindStat.copied || _bindStat.cut))
+                ? (' · ' + _bindStat.copied + ' kabel ikut' +
+                   (_bindStat.cut ? (' · ' + _bindStat.cut + ' terputus di batas seleksi') : ''))
+                : '';
+              toast.success((_tool === 'mirror' ? 'Block di-mirror (multi-select)' : 'Block di-clone (multi-select)') + _bindMsg);
               // ── FIX (2026-10-03, laporan user): LANGSUNG PINDAH KE MODE MOVE ──
               // Jalur SINGLE memindahkan tool ke 'move' setelah drag selesai
               // (setTool('move') baris ~13377), jalur MULTI TIDAK. Samakan.
@@ -15440,6 +15577,20 @@ Now you can apply Displacement for detailed effect.`);
           // lagi di UI untuk aktifkan ulang tool tersebut.
           // transformControls.detach(); ← DIHAPUS
           setTool('move');
+          // ── BAB 298: SINGLE clone/mirror — peta 1 node (ghostSource -> hasil) ──
+          // Kabel ikut HANYA bila kedua ujung ada di peta; seleksi single berarti
+          // tidak ada kabel yang bisa ikut, tetapi jumlah yang terputus dilaporkan
+          // sebagai INFORMASI (tidak memaksa/memblokir).
+          try {
+            const _gs = g.userData && g.userData.ghostSource;
+            if (_gs && threeRef.current.binding) {
+              const _st = threeRef.current.binding.cloneConnections(new Map([[_gs.uuid, g]]));
+              if (_st && _st.cut) {
+                toast('0 kabel ikut · ' + _st.cut +
+                  ' koneksi tidak ikut (pasangan tidak lengkap dalam seleksi)');
+              }
+            }
+          } catch (e) { console.warn('[bab298] single clone koneksi gagal:', e && e.message); }
         }
         if (threeRef.current.recordHistory) {
           threeRef.current.recordHistory();
@@ -17339,7 +17490,13 @@ Now you can apply Displacement for detailed effect.`);
             const _nyala = !_sw.on;
             _sw.on = _nyala;   // FIX 2026-11-29: state HARUS disimpan, kalau tidak
                                // klik kedua tetap dianggap ON (tidak bisa mematikan).
-            _sw.target = _nyala ? SW_ON_TILT : SW_OFF_TILT;
+            // BAB 300: target dari state BLOK (`onAngle`/`offAngle`), bukan
+            // konstanta global. Blok hasil cermin punya sudut bertanda
+            // berlawanan; konstanta absolut membuat tuas melompat balik ke
+            // orientasi tak-tercermin (terukur: −2,618 → −0,5236).
+            _sw.target = _nyala
+              ? (typeof _sw.onAngle === 'number' ? _sw.onAngle : SW_ON_TILT)
+              : (typeof _sw.offAngle === 'number' ? _sw.offAngle : SW_OFF_TILT);
             try { setSwitchIndicator(THREE, _d, _nyala); } catch (e) {}
             // bab 258: teruskan status saklar ke OUTPUT ter-binding.
             // WAJIB kirim `_nyala` EKSPLISIT — `sw.on` tidak pernah diperbarui
@@ -17356,7 +17513,10 @@ Now you can apply Displacement for detailed effect.`);
             });
             const _bsNyala = !_bs.on;
             _bs.on = _bsNyala;
-            _bs.target = _bsNyala ? BS_ON_Z : BS_OFF_Z;
+            // BAB 300: target per blok (blok hasil cermin bertanda berlawanan).
+            _bs.target = _bsNyala
+              ? (typeof _bs.onZ === 'number' ? _bs.onZ : BS_ON_Z)
+              : (typeof _bs.offZ === 'number' ? _bs.offZ : BS_OFF_Z);
             try { setBigSwitchState(THREE, _d, _bsNyala); } catch (e) {}
             // bab 258/287: teruskan status daya ke OUTPUT ter-binding (OR).
             try { threeRef.current.binding && threeRef.current.binding.setSignal(_d, _bsNyala); } catch (e) {}
@@ -17372,7 +17532,10 @@ Now you can apply Displacement for detailed effect.`);
             });
             const _lvNyala = !_lv2.on;
             _lv2.on = _lvNyala;
-            _lv2.target = _lvNyala ? LV_ON_TILT : LV_OFF_TILT;
+            // BAB 300: target per blok (blok hasil cermin bertanda berlawanan).
+            _lv2.target = _lvNyala
+              ? (typeof _lv2.onAngle === 'number' ? _lv2.onAngle : LV_ON_TILT)
+              : (typeof _lv2.offAngle === 'number' ? _lv2.offAngle : LV_OFF_TILT);
             try { setLeverState(THREE, _d, _lvNyala); } catch (e) {}
             try { threeRef.current.binding && threeRef.current.binding.setSignal(_d, _lvNyala); } catch (e) {}
             return;   // klik lever hanya untuk toggle
@@ -17943,6 +18106,8 @@ Now you can apply Displacement for detailed effect.`);
           // NSI SMALL TREASURE: bawa TUTUP (anak mesh) ke ghost clone.
           attachStLid(THREE, source, ghost);
           attachSignPlane(THREE, source, ghost);
+          // bab 299: bagian NSI + status ON/OFF ikut ke ghost clone.
+          attachClonedNsiParts(THREE, source, ghost);
           // ── FIX bab 162: ARAH HADAP ikut (mirror = KEBALIK). ──
           //    facing diturunkan dari QUATERNION FINAL (bukan disalin), supaya
           //    mirror otomatis berbalik arah & clone tetap sama.
@@ -18044,7 +18209,7 @@ Now you can apply Displacement for detailed effect.`);
             : source.material.clone();
           const mirrorMesh = new THREE.Mesh(newGeo, newMat);
           // FIX bab 166: sumbu cermin = sumbu ARAH HADAP → arah SELALU berbalik.
-          applyMirrorGlassAxis(mirrorMesh, source, mirrorAxisFromQuat(source.quaternion));
+          applyMirrorGlassAxis(mirrorMesh, source, mirrorAxisFor(source, source.quaternion));
           mirrorMesh.castShadow = true;
           mirrorMesh.receiveShadow = true;
           mirrorMesh.userData.isBlock = true;
@@ -18059,11 +18224,13 @@ Now you can apply Displacement for detailed effect.`);
           // NSI SMALL TREASURE: bawa TUTUP (anak mesh) ke mesh mirror.
           attachStLid(THREE, source, mirrorMesh);
           attachSignPlane(THREE, source, mirrorMesh);
+          // bab 299: bagian NSI + status ON/OFF ikut ke ghost mirror.
+          attachClonedNsiParts(THREE, source, mirrorMesh);
           // ── FIX bab 167c (TERUKUR): BAKE paling AKHIR — setelah SEMUA anak
           //    (tutup/aura) terpasang. Kalau bake di awal, anak belum ada →
           //    tutup TIDAK tercermin → "small chest gak mau balik arah". ──
           try {
-            const _axB = mirrorAxisFromQuat(source.quaternion);
+            const _axB = mirrorAxisFor(source, source.quaternion);
             const _mg = mirrorMesh;
             _mg.scale[_axB] = -Math.abs(_mg.scale[_axB]);
             bakeMirrorIntoGeometry(_mg, _axB);
@@ -19344,6 +19511,17 @@ Now you can apply Displacement for detailed effect.`);
         } catch (e) {}
       };
       threeRef.current.attachSignPlaneFn = attachSignPlane;
+      // BAB 299: pintu resmi untuk NSI masa depan — daftarkan builder bagian
+      // clone/mirror tanpa menyentuh jalur mana pun di file ini.
+      threeRef.current.registerClonePartBuilder = registerClonePartBuilder;
+      // bab 299: hook audit (localhost) — menguji bahwa bagian NSI + status
+      // benar-benar dibangun ulang pada mesh hasil, tanpa perlu login app.
+      threeRef.current.attachClonedNsiPartsFn = attachClonedNsiParts;
+      // BAB 300: daftarkan sinkronisasi state NSI pasca-bake ke modul cermin,
+      // supaya loop animasi tidak menimpa hasil cermin. Satu pendaftaran untuk
+      // SEMUA jalur mirror (otomatis, klik, multi, pindah tool).
+      threeRef.current.registerMirrorStateSync = registerMirrorStateSync;
+      try { setMirrorBakeHook((mesh, axis) => syncMirrorStateAfterBake(THREE, mesh, axis)); } catch (e) {}
 
       // ══ bab 223: TEST HOOK AUDIT (localhost-only, ter-gitignore tidak perlu —
       // tanpa data sensitif). Memungkinkan harness audit membuat NSI + membaca

@@ -657,7 +657,10 @@ export function setBigSwitchState(THREE, block, on) {
   const st = block && block.userData && block.userData.bs;
   if (!st) return;
   st.on = !!on;
-  st.target = on ? BS_ON_Z : BS_OFF_Z;
+  // BAB 300: target per blok (blok hasil cermin punya tanda berlawanan).
+  st.target = on
+    ? (typeof st.onZ === 'number' ? st.onZ : BS_ON_Z)
+    : (typeof st.offZ === 'number' ? st.offZ : BS_OFF_Z);
   st.pendingColor = !!on;
   // Bila tidak ada gerak (sudah di target), warna langsung diterapkan.
   if (Math.abs(st.z - st.target) < 1e-6) {
@@ -697,8 +700,10 @@ export function attachBigSwitchParts(THREE, block, on) {
   block.add(ind);
 
   block.userData.isBigSwitch = true;
+  // BAB 300: `onZ`/`offZ` per blok (blok hasil cermin bertanda balik).
   block.userData.bs = {
     on: !!on, z: z0, target: z0, colorShown: !!on, pendingColor: null,
+    onZ: BS_ON_Z, offZ: BS_OFF_Z,
     lever, caps, indicator: ind,
   };
 

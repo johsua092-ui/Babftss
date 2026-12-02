@@ -118,6 +118,127 @@ export function mirrorQuaternionAxis(qOut, qIn, axis) {
  */
 const _AXI = { x: 0, y: 1, z: 2 };
 
+// ══════════════════════════════════════════════════════════════════════════
+// BAB 300 (laporan pemilik 2026-12-02): "mau mirror kok kayak clone"
+// ══════════════════════════════════════════════════════════════════════════
+// AKAR TERUKUR: pemilih sumbu lama (`mirrorAxisFromQuat`) SELALU memilih sumbu
+// arah-hadap. Untuk NSI yang SIMETRIS pada sumbu itu, refleksi menghasilkan
+// bentuk IDENTIK → user melihat "clone", bukan cermin.
+//   switch : asimetri x 0,9756 · y 0,5733 · **z 0,0000**
+//   lever  : asimetri x 2,8567 · y 2,8567 · **z 0,0000**
+//   big_switch: asimetri x 0,0000 · y 0,6250 · z 1,0400
+// ATURAN BARU: sumbu pilihan dipertahankan HANYA bila blok benar-benar
+// asimetris pada sumbu itu (≥ 50% asimetri maksimum). Bila tidak, pakai sumbu
+// paling asimetris → cermin DIJAMIN terlihat. Blok yang simetris total pada
+// semua sumbu (kubus/mistar) tetap memakai sumbu pilihan (cermin memang tak
+// bisa dibedakan — itu sifat bentuknya, bukan bug).
+const _asymCache = new WeakMap();
+
+/**
+ * ASIMETRI bentuk pada sumbu x dan z DUNIA, diukur relatif PUSAT blok.
+ * Ruang ini yang benar (terbukti dari uji): `applyMirrorGlassAxis` memakai
+ * konjugasi R' = S·R·S, sehingga cermin akhir terjadi pada sumbu DUNIA —
+ * bukan sumbu lokal geometri. Bukti terukur: switch yaw 90° dicerminkan pada
+ * x lokal menghasilkan perpindahan 0,0000 (karena x dunia = z lokal, dan
+ * switch simetris pada z lokal), sedangkan pengukuran dunia memilih z dan
+ * menghasilkan 0,2818.
+ * Titik dikurangi pusat blok supaya posisi blok di scene tidak dianggap
+ * asimetri.
+ * Sumbu y SENGAJA tidak pernah dipilih: cermin vertikal membalik objek
+ * telentang, bukan "cermin" yang dimaksud pemilik.
+ */
+export function localAsymmetry(mesh) {
+  if (!mesh) return { x: 0, z: 0 };
+  // Cache harus ikut ORIENTASI: hasil ukur bergantung rotasi blok.
+  const q = mesh.quaternion;
+  const sig = [q.x, q.y, q.z, q.w, mesh.scale.x, mesh.scale.y, mesh.scale.z]
+    .map((v) => Math.round((v || 0) * 1e4)).join(',');
+  const cached = _asymCache.get(mesh);
+  if (cached && cached.sig === sig) return cached.res;
+  const res = { x: 0, z: 0 };
+  try {
+    mesh.updateMatrixWorld(true);
+    const pusat = new THREE.Vector3();
+    mesh.getWorldPosition(pusat);
+    const pts = [];
+    const v = new THREE.Vector3();
+    mesh.traverse((o) => {
+      if (!o.isMesh || !o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return;
+      const p = o.geometry.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        v.fromBufferAttribute(p, i).applyMatrix4(o.matrixWorld).sub(pusat);
+        pts.push(v.x, v.y, v.z);
+      }
+    });
+    const n = pts.length / 3;
+    if (!n) { _asymCache.set(mesh, { sig, res }); return res; }
+    // HASH GRID: toleransi 0,02 unit (galat pembulatan rotasi jauh di bawahnya).
+    const CELL = 0.02;
+    const ck = (x, y, z) => Math.round(x / CELL) + '|' + Math.round(y / CELL) + '|' + Math.round(z / CELL);
+    const grid = new Map();
+    for (let i = 0; i < n; i++) {
+      const k = ck(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]);
+      let arr = grid.get(k);
+      if (!arr) { arr = []; grid.set(k, arr); }
+      arr.push(i);
+    }
+    const tol2 = 0.0004;   // 0,02²
+    const names = ['x', 'z'];
+    const axes = [0, 2];
+    for (let a = 0; a < 2; a++) {
+      const ai = axes[a];
+      let maks = 0;
+      for (let i = 0; i < n; i++) {
+        const q = [pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]];
+        q[ai] = -q[ai];
+        let ketemu = false;
+        const cx = Math.round(q[0] / CELL), cy = Math.round(q[1] / CELL), cz = Math.round(q[2] / CELL);
+        for (let dx = -1; dx <= 1 && !ketemu; dx++) {
+          for (let dy = -1; dy <= 1 && !ketemu; dy++) {
+            for (let dz = -1; dz <= 1 && !ketemu; dz++) {
+              const arr = grid.get((cx + dx) + '|' + (cy + dy) + '|' + (cz + dz));
+              if (!arr) continue;
+              for (let j = 0; j < arr.length; j++) {
+                const k2 = arr[j];
+                const ex = pts[k2 * 3] - q[0], ey = pts[k2 * 3 + 1] - q[1], ez = pts[k2 * 3 + 2] - q[2];
+                if (ex * ex + ey * ey + ez * ez <= tol2) { ketemu = true; break; }
+              }
+            }
+          }
+        }
+        if (!ketemu) {
+          const d = Math.abs(2 * q[ai]);
+          if (d > maks) maks = d;
+        }
+      }
+      res[names[a]] = Math.round(maks * 1e4) / 1e4;
+    }
+  } catch (e) { /* jangan gagalkan jalur mirror */ }
+  _asymCache.set(mesh, { sig, res });
+  return res;
+}
+
+/**
+ * Pilih sumbu cermin yang PASTI mengubah bentuk. `prefer` = usulan lama
+ * (sumbu arah hadap). Bila sumbu itu simetris (< 50% asimetri maksimum),
+ * ganti ke sumbu horizontal yang paling asimetris.
+ */
+export function pickVisibleMirrorAxis(mesh, prefer) {
+  const a = localAsymmetry(mesh);
+  const maks = Math.max(a.x, a.z);
+  const p = (prefer === 'x' || prefer === 'z') ? prefer : 'z';
+  if (!(maks > 0.02)) return p;              // bentuk simetris total → cermin tak bisa dibedakan
+  if (a[p] >= 0.5 * maks) return p;          // pilihan lama sudah terlihat
+  return (a.x >= a.z) ? 'x' : 'z';
+}
+
+// Hook sinkronisasi state NSI setelah bake (didaftarkan app; modul NSI tidak
+// diimpor dari sini supaya tidak ada impor melingkar).
+let _bakeHook = null;
+export function setMirrorBakeHook(fn) {
+  _bakeHook = (typeof fn === 'function') ? fn : null;
+}
+
 export function flipGeometryAlongAxis(geo, axis) {
   const ai = _AXI[axis] !== undefined ? _AXI[axis] : 0;
   try {
@@ -249,6 +370,14 @@ export function bakeMirrorIntoGeometry(mesh, axis) {
         }
       }
     } catch (e) { /* jangan gagalkan jalur mirror */ }
+    // ── BAB 300: sinkronkan state NSI ke bentuk HASIL BAKE ──
+    // AKAR TERUKUR: setelah bake, `paddle.rotation.z` = −0,5236 tetapi
+    // `userData.sw.angle` masih +0,5236 → loop `stepSwitch()` menulis balik
+    // sudut lama → cermin HILANG dalam beberapa frame (bbox switch bergeser
+    // −0,2044..0,2866 → −0,4231..0,0679; lever kembali PERSIS ke bbox asli).
+    // Hook ini menurunkan ulang state dari transform anak yang SUDAH di-bake,
+    // jadi benar untuk sumbu apa pun dan untuk NSI masa depan yang mendaftar.
+    try { if (_bakeHook) _bakeHook(mesh, axis); } catch (e) { /* jangan gagalkan */ }
   } catch (e) { /* jangan gagalkan jalur mirror */ }
   return mesh;
 }
