@@ -58,8 +58,11 @@ const PLQ_Y0 = 0.085, PLQ_Y1 = 0.135, PLQ_HZ = 0.45, PLQ_OUT = 0.02;
 const FOOT_X = 0.23, FOOT_HX = 0.023;   // R3: tebal X 0.046
 const FOOT_Z0 = 0.09, FOOT_Z1 = 0.05;
 const FOOT_YB = 0.30;   // R3: dasar kaki turun 0.02 ke dalam alur
-const SHAFT_R = 0.085, SHAFT_HL = 0.30, SHAFT_Y = 0.525;
-const BALL_R = 0.10, BALL_X = 0.30;
+// BAB 302 (spek Claude, banding referensi): diameter shaft 0,23 W (= 0,1955,
+// r 0,0978) dan ujung berbentuk KAPSUL (r ujung ≈ 1,05 × r shaft), bukan bola
+// besar. SHAFT_Y diturunkan 0,005 supaya puncak ujung tetap ≤ 0,625 (bbox).
+const SHAFT_R = 0.098, SHAFT_HL = 0.30, SHAFT_Y = 0.520;
+const BALL_R = 0.103, BALL_X = 0.30;
 
 // Posisi tuas sepanjang Z: MATI = belakang (−0.42), NYALA = depan (+0.42).
 export const BS_OFF_Z = -0.42;
@@ -88,7 +91,8 @@ function _qN(faces, cols, scales, masks, pts, n, hex, shade, mask) {
   faces.push(dot >= 0 ? pts : [pts[0], pts[3], pts[2], pts[1]]);
   cols.push(hex);
   scales.push(shade == null ? 1.0 : shade);
-  masks.push(mask ? 1 : 0);
+  // BAB 301: mask = KODE BAGIAN (0 = tak bercat, 1 = batang tuas, 2 = kaki).
+  masks.push(typeof mask === 'number' ? mask : (mask ? 1 : 0));
 }
 
 /** Quad per-vertex dengan winding DIPAKSA keluar dari `center`. */
@@ -149,7 +153,7 @@ function _qV(faces, cols, scales, masks, pts, n, vhex, shade, mask) {
     cols.push([vhex[0], vhex[3], vhex[2], vhex[1]]);
   }
   scales.push(shade == null ? 1.0 : shade);
-  masks.push(mask ? 1 : 0);
+  masks.push(typeof mask === 'number' ? mask : (mask ? 1 : 0));
 }
 
 function _tN(faces, cols, scales, masks, p0, p1, p2, n, hex, shade, mask) {
@@ -160,7 +164,7 @@ function _tN(faces, cols, scales, masks, p0, p1, p2, n, hex, shade, mask) {
   faces.push(dot >= 0 ? [p0, p1, p2] : [p0, p2, p1]);
   cols.push(hex);
   scales.push(shade == null ? 1.0 : shade);
-  masks.push(mask ? 1 : 0);
+  masks.push(typeof mask === 'number' ? mask : (mask ? 1 : 0));
 }
 
 function _box(faces, cols, scales, masks, x0, x1, y0, y1, z0, z1, hex, shTop, mask) {
@@ -178,6 +182,8 @@ function _paint(THREE, g, faces, cols, scales, masks) {
   const pos = g.getAttribute('position');
   const col = new Float32Array(pos.count * 3);
   const bar = new Float32Array(pos.count);
+  const leg = new Float32Array(pos.count);
+  const part = new Float32Array(pos.count);
   const shade = new Float32Array(pos.count);
   const K4 = [0, 1, 2, 0, 2, 3];
   const K3 = [0, 1, 2];
@@ -189,18 +195,23 @@ function _paint(THREE, g, faces, cols, scales, masks) {
     const isQuad = faces[f].length === 4;
     const vCnt = isQuad ? 6 : 3;
     const km = isQuad ? K4 : K3;
+    const code = masks[f] || 0;   // 0 = immutable, 1 = BODI, 2 = shaft, 3 = kaki
     for (let k = 0; k < vCnt; k++) {
       const c = isArr ? new THREE.Color(cols[f][km[k]]) : cU;
       col[vi * 3] = Math.min(1, c.r * sc);
       col[vi * 3 + 1] = Math.min(1, c.g * sc);
       col[vi * 3 + 2] = Math.min(1, c.b * sc);
-      bar[vi] = masks[f] ? 1 : 0;
+      bar[vi] = code === 1 ? 1 : 0;
+      leg[vi] = code === 3 ? 1 : 0;
+      part[vi] = code;
       shade[vi] = sc;
       vi++;
     }
   }
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   g.setAttribute('barMask', new THREE.BufferAttribute(bar, 1));
+  g.setAttribute('legMask', new THREE.BufferAttribute(leg, 1));
+  g.setAttribute('partMask', new THREE.BufferAttribute(part, 1));
   g.setAttribute('shadeFactor', new THREE.BufferAttribute(shade, 1));
   return g;
 }
@@ -444,32 +455,32 @@ function _plaqueFaces(faces, cols, scales, masks) {
 // F. KAKI PENYANGGA — prisma trapesium, 2 buah (24 triangle)
 // ══════════════════════════════════════════════════════════════════════════
 
-function _footFaces(faces, cols, scales, masks, cx) {
+function _footFaces(faces, cols, scales, masks, cx, mask) {
   const x0 = cx - FOOT_HX, x1 = cx + FOOT_HX;
   const yb = FOOT_YB, yt = SHAFT_Y;
   const P = (x, y, z) => [x, y, z];
   // muka ±X (trapesium: z melebar di bawah)
   _qN(faces, cols, scales, masks,
     [P(x0, yb, -FOOT_Z0), P(x0, yb, FOOT_Z0), P(x0, yt, FOOT_Z1), P(x0, yt, -FOOT_Z1)],
-    [-1, 0, 0], C_FOOT_SIDE, 0.9);
+    [-1, 0, 0], C_FOOT_SIDE, 0.9, mask);
   _qN(faces, cols, scales, masks,
     [P(x1, yb, -FOOT_Z0), P(x1, yb, FOOT_Z0), P(x1, yt, FOOT_Z1), P(x1, yt, -FOOT_Z1)],
-    [1, 0, 0], C_FOOT_SIDE, 1.0);
+    [1, 0, 0], C_FOOT_SIDE, 1.0, mask);
   // muka depan/belakang miring
   _qN(faces, cols, scales, masks,
     [P(x0, yb, FOOT_Z0), P(x1, yb, FOOT_Z0), P(x1, yt, FOOT_Z1), P(x0, yt, FOOT_Z1)],
-    [0, 0.2, 0.98], C_FOOT_FB, 0.94);
+    [0, 0.2, 0.98], C_FOOT_FB, 0.94, mask);
   _qN(faces, cols, scales, masks,
     [P(x0, yb, -FOOT_Z0), P(x1, yb, -FOOT_Z0), P(x1, yt, -FOOT_Z1), P(x0, yt, -FOOT_Z1)],
-    [0, 0.2, -0.98], C_FOOT_FB, 0.8);
+    [0, 0.2, -0.98], C_FOOT_FB, 0.8, mask);
   // atas
   _qN(faces, cols, scales, masks,
     [P(x0, yt, -FOOT_Z1), P(x1, yt, -FOOT_Z1), P(x1, yt, FOOT_Z1), P(x0, yt, FOOT_Z1)],
-    [0, 1, 0], C_FOOT_TOP, 1.0);
+    [0, 1, 0], C_FOOT_TOP, 1.0, mask);
   // alas (menempel bodi; ikut dihitung agar total 24 tri untuk 2 kaki)
   _qN(faces, cols, scales, masks,
     [P(x0, yb, -FOOT_Z0), P(x1, yb, -FOOT_Z0), P(x1, yb, FOOT_Z0), P(x0, yb, FOOT_Z0)],
-    [0, -1, 0], C_FOOT_SIDE, 0.7);
+    [0, -1, 0], C_FOOT_SIDE, 0.7, mask);
 }
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -499,7 +510,7 @@ function _shaftFaces(faces, cols, scales, masks) {
     const c0 = colAt(th0), c1 = colAt(th1);
     _qV(faces, cols, scales, masks,
       [[x0, y0, z0], [x1, y0, z0], [x1, y1, z1], [x0, y1, z1]],
-      [0, ny, nz], [c0, c0, c1, c1], 1.0, 1);
+      [0, ny, nz], [c0, c0, c1, c1], 1.0, 2);
   }
 }
 
@@ -557,25 +568,31 @@ function _ballFaces(faces, cols, scales, masks, cx, hex) {
 // GEOmetri publik
 // ══════════════════════════════════════════════════════════════════════════
 
-/** Bodi + alur + bos + plakat (statis). */
+/** Bodi + alur + bos + plakat (statis).
+ *  BAB 302: partMask 1 = BODI (satu-satunya yang boleh dicat); 0 = alur/bos/
+ *  plakat (immutable). Alasan: referensi pemilik menunjukkan CAT MENGENAI BODI,
+ *  sedangkan shaft tetap perak — kebalikan aturan bab 287-301. */
 export function makeBigSwitchHousingGeometry(THREE) {
   _THREE_REF = THREE;
   const faces = [], cols = [], scales = [], masks = [];
   const mark = faces.length;
   _bodyFaces(THREE, faces, cols, scales, masks);
+  const afterBody = faces.length;
   _grooveFaces(faces, cols, scales, masks);
   _plaqueFaces(faces, cols, scales, masks);
+  for (let i = mark; i < afterBody; i++) masks[i] = 1;   // hanya bodi
   _shiftFaces(faces, mark, Y_OFF, 0);
   return _build(THREE, faces, cols, scales, masks);
 }
 
-/** Kaki + shaft (bergerak bersama). barMask=1 hanya pada shaft. */
+/** Kaki + shaft (bergerak bersama). BAB 302: partMask 2 = shaft, 3 = kaki;
+ *  KEDUANYA immutable (referensi: shaft tetap perak walau bodi dicat). */
 export function makeBigSwitchLeverGeometry(THREE) {
   _THREE_REF = THREE;
   const faces = [], cols = [], scales = [], masks = [];
   const mark = faces.length;
-  _footFaces(faces, cols, scales, masks, FOOT_X);
-  _footFaces(faces, cols, scales, masks, -FOOT_X);
+  _footFaces(faces, cols, scales, masks, FOOT_X, 3);
+  _footFaces(faces, cols, scales, masks, -FOOT_X, 3);
   _shaftFaces(faces, cols, scales, masks);
   _shiftFaces(faces, mark, Y_OFF, 0);
   return _build(THREE, faces, cols, scales, masks);
@@ -709,7 +726,7 @@ export function attachBigSwitchParts(THREE, block, on) {
 
   const _pc = block.material && block.material.userData && block.material.userData.paintColor;
   if (_pc) {
-    try { paintBigSwitchLever(THREE, block, _pc); } catch (e) {}
+    try { paintBigSwitch(THREE, block, _pc); } catch (e) {}
   }
   return lever;
 }
@@ -723,22 +740,31 @@ export function getBigSwitchLever(block) {
   return null;
 }
 
-/** CAT — hanya shaft tuas (barMask=1). Panel/bola/kaki/bodi tidak berubah. */
-export function paintBigSwitchLever(THREE, block, hex) {
+/** CAT — BAB 302: allowlist = BODI saja (partMask 1, cakupan 100%).
+ *  Shaft (2), kaki (3), alur/bos/plakat (0), bola & panel indikator tidak
+ *  boleh berubah. Ini kebalikan aturan bab 287-301 dan mengikuti referensi
+ *  pemilik: bodi biru, shaft tetap perak. */
+export const BS_PAINT_PARTS = Object.freeze([1]);   // 1 = bodi frustum
+
+export function paintBigSwitch(THREE, block, hex) {
   if (!block || !hex) return false;
-  const st = block.userData && block.userData.bs;
-  const lever = (st && st.lever) || getBigSwitchLever(block);
-  if (!lever || !lever.geometry) return false;
-  const g = lever.geometry;
-  const mask = g.getAttribute('barMask');
-  const c = g.getAttribute('color');
-  if (!mask || !c) return false;
-  const shade = g.getAttribute('shadeFactor');
+  const g = block.geometry;
+  const part = g && g.getAttribute ? g.getAttribute('partMask') : null;
+  const c = g && g.getAttribute ? g.getAttribute('color') : null;
+  if (!part || !c) return false;
+  // Shading per sisi (spek Claude): unlit vertex-color tidak punya cahaya, jadi
+  // gradasi harus ditanam. Referensi: atas 1,00 · sisi panjang (±X) 0,75 ·
+  // sisi ujung (±Z) 0,85 · bawah 0,55.
+  const nrm = g.getAttribute('normal');
   const col = new THREE.Color(hex);
   let touched = false;
   for (let i = 0; i < c.count; i++) {
-    if (mask.getX(i) < 0.5) continue;
-    const s = shade ? shade.getX(i) : 1;
+    if (part.getX(i) !== 1) continue;
+    let s = 1;
+    if (nrm) {
+      const ny = nrm.getY(i), nx = Math.abs(nrm.getX(i)), nz = Math.abs(nrm.getZ(i));
+      s = ny > 0.7 ? 1.0 : (ny < -0.7 ? 0.55 : (nx >= nz ? 0.75 : 0.85));
+    }
     c.setXYZ(i, Math.min(1, col.r * s), Math.min(1, col.g * s), Math.min(1, col.b * s));
     touched = true;
   }
@@ -751,6 +777,9 @@ export function paintBigSwitchLever(THREE, block, hex) {
   }
   return touched;
 }
+
+/** Nama lama dipertahankan agar impor lama tidak pecah; kini mengecat BODI. */
+export const paintBigSwitchLever = paintBigSwitch;
 
 function _nowMs() {
   return (typeof performance !== 'undefined' && performance.now)

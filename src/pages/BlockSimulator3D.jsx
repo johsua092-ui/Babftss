@@ -65,7 +65,7 @@ import {
 // MERAH (mati) / HIJAU (memberi daya), klik-toggle + animasi 420 ms.
 import {
   NSI_BS_SLUG, BS_ON_Z, BS_OFF_Z, attachBigSwitchParts, setBigSwitchState,
-  stepBigSwitch, paintBigSwitchLever,
+  stepBigSwitch, paintBigSwitch,
 } from '../utils/nsiBigSwitch.js';
 // bab 295: Lever (NSI L3 #44) — bodi hitam + tuas krem, ujung merah/hijau.
 import {
@@ -369,6 +369,27 @@ const MIRROR_STATE_SYNC = {
     st.offZ = flip * BS_OFF_Z;
   },
 };
+// ══ BAB 304 — PARITAS CERMIN ═══════════════════════════════════════════════
+// MASALAH TERUKUR: bagian NSI (switch/lever/big_switch) SELALU dibangun ulang
+// dari nol saat clone/mirror → paritas cermin sumber HILANG. Akibatnya:
+//   • clone dari blok hasil mirror menjadi TIDAK bercermin (tampilan kebalik)
+//   • mirror dua kali TIDAK kembali ke asal (selalu bercermin)
+// Aturan benar: clone MENYALIN paritas; mirror MEMBALIK paritas.
+// Setiap blok menyimpan `userData.mirrorParity` (0/1) + `mirrorAxis`.
+function nsiParityOf(block) {
+  const u = block && block.userData;
+  return (u && u.mirrorParity === 1) ? 1 : 0;
+}
+function nsiWantParity(src, tool) {
+  const p = nsiParityOf(src);
+  return (tool === 'mirror') ? (1 - p) : p;
+}
+function nsiMarkParity(dst, want, axis) {
+  if (!dst || !dst.userData) return;
+  dst.userData.mirrorParity = want ? 1 : 0;
+  if (want) dst.userData.mirrorAxis = axis || dst.userData.mirrorAxis || null;
+  else dst.userData.mirrorAxis = null;
+}
 function registerMirrorStateSync(slug, fn) {
   if (typeof slug === 'string' && slug && typeof fn === 'function') {
     MIRROR_STATE_SYNC[slug] = fn;
@@ -1123,11 +1144,74 @@ export default function BlockSimulator3D({ setPage }) {
           if (_isRealBlock(_mem)) _cloneSource = _mem;
         }
       }
+      // ── BAB 302/304: GHOST YANG SEDANG DI-ARM = PRIORITAS PERTAMA ──────────
+      // JEBAKAN TERUKUR (bab 304): penanganan ghost dulu hanya berjalan bila
+      // `_cloneSource` KOSONG. Karena `lastSelectedBlock` biasanya masih
+      // menunjuk block asli, kondisi itu tidak pernah tercapai → ghost LAMA
+      // tidak dibuang dan ghost BARU dibuat lagi setiap ganti tool →
+      // ghost menumpuk (terukur: 6 ghost setelah 6 perpindahan; nBlocks 12→17).
+      // ATURAN KETAT:
+      //   • ghost hidup + op BEDA dari tool → DIBUANG, bangun ulang dari ASAL
+      //   • ghost hidup + op SAMA dengan tool → JANGAN buat ghost baru
+      if (tc.object && tc.object.userData && tc.object.userData.cloneGhost
+          && threeRef.current.cloneGhost === tc.object) {
+        const _gArm = tc.object;
+        const _opArm = _gArm.userData.op || null;
+        const _srcArm = _gArm.userData.ghostSource;
+        if (_opArm !== tool) {
+          try {
+            tc.detach();
+            if (_gArm.parent) _gArm.parent.remove(_gArm);
+            threeRef.current.blocks = (threeRef.current.blocks || []).filter(b => b !== _gArm);
+            _gArm.traverse((n) => { if (n.geometry) { try { n.geometry.dispose(); } catch (e) {} } });
+            if (Array.isArray(_gArm.material)) _gArm.material.forEach(m => { try { m.dispose(); } catch (e) {} });
+            else if (_gArm.material) { try { _gArm.material.dispose(); } catch (e) {} }
+            if (threeRef.current.selectedBlocks) threeRef.current.selectedBlocks.delete(_gArm);
+            if (threeRef.current.cloneGhost === _gArm) threeRef.current.cloneGhost = null;
+          } catch (e) { /* jangan gagalkan ganti tool */ }
+          _cloneSource = (_srcArm && _srcArm.userData && _srcArm.userData.isBlock) ? _srcArm : null;
+        } else {
+          // Ghost sudah sesuai tool aktif → tidak perlu aksi apa pun.
+          _cloneSource = null;
+        }
+      }
       if ((tool === 'clone' || tool === 'mirror') && _cloneSource) {
-        const sourceBlock = _cloneSource;
-        const isLiveGhost = sourceBlock
+        let sourceBlock = _cloneSource;
+        let isLiveGhost = sourceBlock
           && sourceBlock.userData.cloneGhost
           && threeRef.current.cloneGhost === sourceBlock;
+        // ══ BAB 302 — BUG FATAL CLONE↔MIRROR ══════════════════════════════
+        // AKAR TERUKUR: saat tool diganti lewat keybind di antara clone/mirror,
+        // `_cloneSource` = ghost yang SUDAH di-arm (tc.object). Guard
+        // `else if (!isLiveGhost)` membuat pembuatan ghost DILEWATI → ghost
+        // mempertahankan jenis operasi LAMA:
+        //   clone di-arm → tekan 0 (mirror) → drag = hasil CLONE
+        //   mirror di-arm → tekan 9 (clone) → drag = hasil MIRROR
+        // ATURAN KETAT: jenis operasi ghost WAJIB sama dengan tool aktif.
+        // Kalau beda → ghost LAMA DIBUANG, lalu jalur auto-create di bawah
+        // membangun ulang ghost dengan tool yang BENAR (dari block ASLI).
+        if (isLiveGhost) {
+          const _opLama = sourceBlock.userData.op || null;
+          const _srcAsli = sourceBlock.userData.ghostSource;
+          if (_opLama !== tool) {
+            try {
+              const _gLama = sourceBlock;
+              const _tcLama = threeRef.current.transformControls;
+              if (_tcLama && _tcLama.object === _gLama) _tcLama.detach();
+              if (_gLama.parent) _gLama.parent.remove(_gLama);
+              threeRef.current.blocks = (threeRef.current.blocks || []).filter(b => b !== _gLama);
+              _gLama.traverse((n) => { if (n.geometry) { try { n.geometry.dispose(); } catch (e) {} } });
+              if (Array.isArray(_gLama.material)) _gLama.material.forEach(m => { try { m.dispose(); } catch (e) {} });
+              else if (_gLama.material) { try { _gLama.material.dispose(); } catch (e) {} }
+              if (threeRef.current.selectedBlocks) threeRef.current.selectedBlocks.delete(_gLama);
+              if (threeRef.current.cloneGhost === _gLama) threeRef.current.cloneGhost = null;
+            } catch (e) { /* jangan gagalkan ganti tool */ }
+            if (_srcAsli && _srcAsli.parent && _srcAsli.userData.isBlock) {
+              sourceBlock = _srcAsli;
+              isLiveGhost = false;
+            }
+          }
+        }
 
         // ── FIX (2026-10-01, laporan user: "udah kepilih banyak block, malah
         // milih 1 block aja untuk digandakan") ──
@@ -1214,8 +1298,11 @@ export default function BlockSimulator3D({ setPage }) {
             // rotasi + scale.x=−1 → kaca sejati det −1. Block belum
             // di-rotate → hasilnya tampak seperti clone (BENAR — kubus
             // simetris; "kekuatan kaca" muncul saat block sudah miring).
+            // BAB 304: paritas yang DIPERLUKAN (clone=salIN, mirror=balik).
+            const _wantP = nsiWantParity(sourceBlock, tool);
+            const _doMirror = _wantP === 1;
             ghost.position.copy(sourceBlock.position);
-            if (tool === 'mirror') {
+            if (_doMirror) {
               // FIX bab 166: sumbu = arah hadap → arah SELALU berbalik (dulu X hardcode).
               applyMirrorGlassAxis(ghost, sourceBlock, mirrorAxisFor(sourceBlock, sourceBlock.quaternion));
             } else {
@@ -1227,6 +1314,7 @@ export default function BlockSimulator3D({ setPage }) {
             ghost.userData.isBlock = true;
             ghost.userData.importedGlb = !!sourceBlock.userData.importedGlb;
             ghost.userData.cloneGhost = true;
+            ghost.userData.op = tool;                 // BAB 302: jenis operasi ghost
             ghost.userData.ghostSource = sourceBlock; // FIX v13: block ASAL — untuk restore gizmo saat keluar clone/mirror
             // FIX BUG GLOW-CLONE (user 2026-09-11: "clone/mirror neon → glow
             // hilang!"): ghost = geometry.clone() + material.clone() SAJA —
@@ -1240,7 +1328,7 @@ export default function BlockSimulator3D({ setPage }) {
             }
             // ── FIX bab 167c: jalur ghost otomatis juga wajib (a) bawa TUTUP
             //    small treasure & (b) BAKE cermin PALING AKHIR. ──
-            if (tool === 'mirror') {
+            if (_doMirror) {
               // ── FIX bab 175: URUTAN WAJIB — syncDoorUserData DULU (set flag
       //   isSmallTreasure/isMediumTreasure), BARU attachStLid (guard-nya
       //   membaca flag itu). Kalau terbalik → guard gagal → TUTUP HILANG
@@ -1255,7 +1343,7 @@ export default function BlockSimulator3D({ setPage }) {
                 ghost.scale[_axG] = -Math.abs(ghost.scale[_axG]);
                 bakeMirrorIntoGeometry(ghost, _axG);
               } catch (e) {}
-            } else if (tool === 'clone') {
+            } else {
               // ── bab 223 ronde 2 (laporan user "clone sign → teks hilang"): ──
               // Jalur ghost OTOMATIS ini (sign terpilih → klik tool Clone)
               // LUPA memanggil attachSignPlane — hanya jalur mirror yang
@@ -1265,7 +1353,18 @@ export default function BlockSimulator3D({ setPage }) {
               try { if (threeRef.current.attachSignPlaneFn) threeRef.current.attachSignPlaneFn(THREE, sourceBlock, ghost); } catch (e) {}
               // bab 299: clone otomatis juga wajib membawa bagian NSI + status.
               attachClonedNsiParts(THREE, sourceBlock, ghost);
+              // ── BAB 304: clone dari blok yang SUDAH bercermin wajib ikut
+              //    bercermin (bagian dibangun ulang = paritas 0). ──
+              if (_wantP === 1) {
+                try {
+                  const _axP = pickVisibleMirrorAxis(ghost, mirrorAxisFromQuat(ghost.quaternion));
+                  ghost.scale[_axP] = -Math.abs(ghost.scale[_axP]);
+                  bakeMirrorIntoGeometry(ghost, _axP);
+                  ghost.userData.mirrorAxis = _axP;
+                } catch (e) {}
+              }
             }
+            nsiMarkParity(ghost, _wantP, ghost.userData.mirrorAxis);
             scene.add(ghost);
             threeRef.current.blocks.push(ghost);
             threeRef.current.cloneGhost = ghost;
@@ -15362,7 +15461,10 @@ Now you can apply Displacement for detailed effect.`);
                 const dupGeo = src.geometry.clone();
                 const dupMat = Array.isArray(src.material) ? src.material.map(m => m.clone()) : src.material.clone();
                 const dup = new THREE.Mesh(dupGeo, dupMat);
-                if (_tool === 'mirror') {
+                // BAB 304: paritas per item (cermin dari blok bercermin = asli).
+                const _wantP = nsiWantParity(src, _tool);
+                const _doMirror = _wantP === 1;
+                if (_doMirror) {
                   // ── FIX (2026-10-03, laporan user): BIDANG CERMIN = POSISI SAAT
                   // LEPAS (handle yang digenggam), BUKAN posisi awal drag. ──
                   // BUG TERUKUR: memakai posisi group SAAT DRAG MULAI membuat hasil
@@ -15406,12 +15508,14 @@ Now you can apply Displacement for detailed effect.`);
                 // BAB 299: jalur MULTI juga wajib bangun ulang bagian NSI + state.
                 attachClonedNsiParts(THREE, src, dup);
                 // ── FIX bab 174: BAKE paling akhir (setelah tutup tersalin) ──
-                if (_tool === 'mirror') {
+                if (_doMirror) {
                   try {
                     dup.scale[_ax] = -Math.abs(dup.scale[_ax]);
                     bakeMirrorIntoGeometry(dup, _ax);
+                    dup.userData.mirrorAxis = _ax;
                   } catch (e) {}
                 }
+                nsiMarkParity(dup, _wantP, dup.userData.mirrorAxis);
                 try {
                   const _fw = new THREE.Vector3(0, 0, -1).applyQuaternion(dup.quaternion);
                   dup.userData.facing = directionFromVector(_fw.x, _fw.z);
@@ -16742,7 +16846,11 @@ Now you can apply Displacement for detailed effect.`);
     } catch (e) { console.warn('candle light pool gagal:', e); }
     // ── DEBUG DEV-ONLY (2026-10-09): ekspos threeRef agar bisa DIUKUR lewat
     //    browser automation. Tidak ada efek di produksi (import.meta.env.DEV).
-    if (import.meta.env && import.meta.env.DEV) window.__threeRef = threeRef;
+    if (import.meta.env && import.meta.env.DEV) {
+      window.__threeRef = threeRef;
+      // BAB 302 (DEV-ONLY): probe tool aktif untuk uji tukar tool clone<->mirror.
+      window.__toolRef = toolRef;
+    }
     // bab 205: ekspos THREE (DEV-ONLY) supaya verifikasi otomatis bisa
     // membangun geometri Torch tanpa menebak. Tidak ada efek di produksi.
     if (import.meta.env && import.meta.env.DEV) window.__THREE = THREE;
@@ -17951,6 +18059,15 @@ Now you can apply Displacement for detailed effect.`);
           const applyPaint = (mesh) => {
             const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
             const slug = (mesh.userData && mesh.userData.blockSlug) || null;
+            // BAB 301: bila slug HILANG (mis. hasil impor) tetapi identitas NSI
+            // masih ada di userData, tetap pakai jalur ber-mask. Tanpa ini,
+            // jalur generik m.color.set() akan mewarnai SELURUH badan.
+            if (!slug) {
+              const ud = mesh.userData || {};
+              if (ud.bs) { try { paintBigSwitch(THREE, mesh, color); } catch (e) {} return; }
+              if (ud.sw) { try { paintSwitchLever(THREE, mesh, color); } catch (e) {} return; }
+              if (ud.lv) { try { paintLeverBar(THREE, mesh, color); } catch (e) {} return; }
+            }
             // ── SWITCH (perintah pemilik 2026-11-29): cat HANYA bilah/tuas +
             //    kubah setengah lingkaran putih. Kotak/badan & pelat indikator
             //    merah/hijau TIDAK boleh berubah → jalur vertex-color khusus,
@@ -17962,7 +18079,7 @@ Now you can apply Displacement for detailed effect.`);
             // ── BIG SWITCH (bab 287): cat hanya batang tuas; bodi/rel/kaki dan
             //    indikator MERAH/HIJAU tidak boleh berubah. ──
             if (slug === NSI_BS_SLUG) {
-              try { paintBigSwitchLever(THREE, mesh, color); } catch (e) {}
+              try { paintBigSwitch(THREE, mesh, color); } catch (e) {}
               return;
             }
             // ── LEVER (bab 295): cat hanya batang tuas; ujung merah/hijau tetap.
@@ -18097,6 +18214,7 @@ Now you can apply Displacement for detailed effect.`);
           ghost.userData.isBlock = true;
           ghost.userData.importedGlb = !!source.userData.importedGlb;
           ghost.userData.cloneGhost = true;   // penanda ghost sementara
+          ghost.userData.op = 'clone';        // BAB 302: jenis operasi ghost
           ghost.userData.ghostSource = source; // FIX v13: block ASAL — untuk restore gizmo saat keluar clone/mirror
           // FIX BUG GLOW-CLONE (user 2026-09-11): copy blockSlug + pasang
           // aura glow lagi (sprite child tidak ikut material.clone()).
@@ -18108,6 +18226,20 @@ Now you can apply Displacement for detailed effect.`);
           attachSignPlane(THREE, source, ghost);
           // bab 299: bagian NSI + status ON/OFF ikut ke ghost clone.
           attachClonedNsiParts(THREE, source, ghost);
+          // BAB 304: clone MENYALIN paritas cermin sumber. Bagian dibangun
+          // ulang = paritas 0, jadi bila sumber bercermin → cermin sekali.
+          {
+            const _wantP = nsiWantParity(source, 'clone');
+            if (_wantP === 1) {
+              try {
+                const _axP = pickVisibleMirrorAxis(ghost, mirrorAxisFromQuat(ghost.quaternion));
+                ghost.scale[_axP] = -Math.abs(ghost.scale[_axP]);
+                bakeMirrorIntoGeometry(ghost, _axP);
+                ghost.userData.mirrorAxis = _axP;
+              } catch (e) {}
+            }
+            nsiMarkParity(ghost, _wantP, ghost.userData.mirrorAxis);
+          }
           // ── FIX bab 162: ARAH HADAP ikut (mirror = KEBALIK). ──
           //    facing diturunkan dari QUATERNION FINAL (bukan disalin), supaya
           //    mirror otomatis berbalik arah & clone tetap sama.
@@ -18208,13 +18340,24 @@ Now you can apply Displacement for detailed effect.`);
             ? source.material.map(m => m.clone())
             : source.material.clone();
           const mirrorMesh = new THREE.Mesh(newGeo, newMat);
-          // FIX bab 166: sumbu cermin = sumbu ARAH HADAP → arah SELALU berbalik.
-          applyMirrorGlassAxis(mirrorMesh, source, mirrorAxisFor(source, source.quaternion));
+          // BAB 304: paritas tujuan. Cermin dari blok yang SUDAH bercermin =
+          // kembali ke bentuk asli → bangun seperti CLONE (tanpa glass).
+          const _wantP = nsiWantParity(source, 'mirror');
+          const _doMirror = _wantP === 1;
+          if (_doMirror) {
+            // FIX bab 166: sumbu cermin = sumbu ARAH HADAP → arah SELALU berbalik.
+            applyMirrorGlassAxis(mirrorMesh, source, mirrorAxisFor(source, source.quaternion));
+          } else {
+            mirrorMesh.position.copy(source.position);
+            mirrorMesh.quaternion.copy(source.quaternion);
+            mirrorMesh.scale.copy(source.scale);
+          }
           mirrorMesh.castShadow = true;
           mirrorMesh.receiveShadow = true;
           mirrorMesh.userData.isBlock = true;
           mirrorMesh.userData.importedGlb = !!source.userData.importedGlb;
           mirrorMesh.userData.cloneGhost = true;   // penanda ghost (juga untuk mirror)
+          mirrorMesh.userData.op = 'mirror';       // BAB 302: jenis operasi ghost
           mirrorMesh.userData.ghostSource = source; // FIX v13: block ASAL — untuk restore gizmo saat keluar clone/mirror
           // FIX BUG GLOW-CLONE (user 2026-09-11): mirror neon juga wajib
           // ber-aura + blockSlug (sprite child tidak ikut material.clone()).
@@ -18229,12 +18372,16 @@ Now you can apply Displacement for detailed effect.`);
           // ── FIX bab 167c (TERUKUR): BAKE paling AKHIR — setelah SEMUA anak
           //    (tutup/aura) terpasang. Kalau bake di awal, anak belum ada →
           //    tutup TIDAK tercermin → "small chest gak mau balik arah". ──
-          try {
-            const _axB = mirrorAxisFor(source, source.quaternion);
-            const _mg = mirrorMesh;
-            _mg.scale[_axB] = -Math.abs(_mg.scale[_axB]);
-            bakeMirrorIntoGeometry(_mg, _axB);
-          } catch (e) {}
+          if (_doMirror) {
+            try {
+              const _axB = mirrorAxisFor(source, source.quaternion);
+              const _mg = mirrorMesh;
+              _mg.scale[_axB] = -Math.abs(_mg.scale[_axB]);
+              bakeMirrorIntoGeometry(_mg, _axB);
+              _mg.userData.mirrorAxis = _axB;
+            } catch (e) {}
+          }
+          nsiMarkParity(mirrorMesh, _wantP, mirrorMesh.userData.mirrorAxis);
           // ── FIX bab 162: ARAH HADAP ikut (mirror = KEBALIK). ──
           //    facing diturunkan dari QUATERNION FINAL (bukan disalin), supaya
           //    mirror otomatis berbalik arah & clone tetap sama.
@@ -19439,23 +19586,49 @@ Now you can apply Displacement for detailed effect.`);
           dstUD.st.openAngle = (typeof s.openAngle === 'number') ? s.openAngle
             : (_big ? BT_OPEN_ANGLE : MT_OPEN_ANGLE);
         }
-        // bab 248: SWITCH L3 #40 — status nyala ikut ke hasil clone/mirror.
+        // ══ BAB 303 — AKAR BUG "TUAS KEPENDAM" ═══════════════════════════════
+        // JEBAKAN TERUKUR: keadaan di sini dulu diisi PLACEHOLDER `angle: 0`
+        // (switch/lever) dan `z: 0` (big switch). Placeholder itu BUKAN pose
+        // yang sah: 0 rad = bilah berdiri tegak menembus kubah → terlihat
+        // "kependam". Selama urutan panggilan kebetulan attach SETELAH sync,
+        // attach menimpanya sehingga bug tersembunyi. Ketika sync berjalan
+        // SESUDAH bagian dibangun (terbukti lewat log: attach×3 lalu sync),
+        // state menimpa sudut benar → `stepSwitch()` menulis 0 ke paddle tiap
+        // frame → tuas terbenam, dan clone berikutnya mewarisi keadaan itu.
+        // FIX: placeholder WAJIB pose sah (sudut default sesuai status on/off).
+        // Urutan apa pun kini konsisten: sync-lalu-attach = nilai sama;
+        // attach-lalu-sync = nilai sama. Cermin tetap dikoreksi hook bake.
         if (srcUD.isSwitch || srcUD.blockSlug === 'switch') {
           const _swS = srcUD.sw || { on: false };
+          const _a = _swS.on ? SW_ON_TILT : SW_OFF_TILT;
           dstUD.isSwitch = true;
-          dstUD.sw = { on: !!_swS.on, angle: 0, target: 0, paddle: null, indicator: null };
+          // BAB 304: PERTAHANKAN referensi bagian yang SUDAH dibangun
+          // (paddle/indicator). Dulu objek diganti utuh dengan paddle:null →
+          // urutan sync-setelah-attach menghapus referensi & memaksa loop
+          // animasi memulihkannya (gagal di tab background / 1 frame pertama).
+          dstUD.sw = Object.assign({}, dstUD.sw || {}, {
+            on: !!_swS.on, angle: _a, target: _a,
+            onAngle: SW_ON_TILT, offAngle: SW_OFF_TILT,
+          });
         }
         // bab 287: BIG SWITCH L3 #43 — status daya ikut ke hasil clone/mirror.
         if (srcUD.isBigSwitch || srcUD.blockSlug === 'big_switch') {
           const _bsS = srcUD.bs || { on: false };
+          const _z = _bsS.on ? BS_ON_Z : BS_OFF_Z;
           dstUD.isBigSwitch = true;
-          dstUD.bs = { on: !!_bsS.on, z: 0, target: 0, lever: null, caps: null, indicator: null };
+          dstUD.bs = Object.assign({}, dstUD.bs || {}, {
+            on: !!_bsS.on, z: _z, target: _z, onZ: BS_ON_Z, offZ: BS_OFF_Z,
+          });
         }
         // bab 295: LEVER L3 #44 — status tuas ikut clone/mirror.
         if (srcUD.isLever || srcUD.blockSlug === 'lever') {
           const _lvS = srcUD.lv || { on: false };
+          const _la = _lvS.on ? LV_ON_TILT : LV_OFF_TILT;
           dstUD.isLever = true;
-          dstUD.lv = { on: !!_lvS.on, angle: 0, target: 0, group: null, bar: null, tip: null };
+          dstUD.lv = Object.assign({}, dstUD.lv || {}, {
+            on: !!_lvS.on, angle: _la, target: _la,
+            onAngle: LV_ON_TILT, offAngle: LV_OFF_TILT,
+          });
         }
       };
       // ── FIX bab 164: helper deferred untuk jalur ghost otomatis
@@ -19658,6 +19831,9 @@ Now you can apply Displacement for detailed effect.`);
           bsOn: (b.userData && b.userData.bs) ? !!b.userData.bs.on : null,
           // bab 295: LEVER — status tuas ikut snapshot.
           lvOn: (b.userData && b.userData.lv) ? !!b.userData.lv.on : null,
+          // BAB 304: paritas cermin NSI ikut snapshot (undo/redo/load).
+          mirrorParity: (b.userData && b.userData.mirrorParity === 1) ? 1 : 0,
+          mirrorAxis: (b.userData && b.userData.mirrorAxis) || null,
           stAngle: (b.userData && b.userData.st) ? b.userData.st.angle : null,
           // FIX bab 177: simpan TANDA sudut buka (peti hasil mirror = +2.06)
           stOpenAngle: (b.userData && b.userData.st && typeof b.userData.st.openAngle === 'number')
@@ -19814,6 +19990,24 @@ Now you can apply Displacement for detailed effect.`);
         if (s.blockSlug === 'lever' || s.lvOn !== null && s.lvOn !== undefined) {
           try { attachLeverParts(THREE, block, s.lvOn === true); }
           catch (e) { console.warn('[lever] restore bagian gagal:', e && e.message); }
+        }
+        // ── BAB 304: PULIHKAN PARITAS CERMIN ────────────────────────────────
+        // AKAR: attachSwitchParts/attachLeverParts/attachBigSwitchParts
+        // MEMBANGUN ULANG geometri (paritas 0). Undo/redo/load blok hasil
+        // cermin tanpa langkah ini akan kehilangan cerminnya.
+        if (s.blockSlug === 'switch' || s.blockSlug === 'lever' || s.blockSlug === 'big_switch') {
+          if (s.mirrorParity === 1) {
+            const _axR = s.mirrorAxis || mirrorAxisFromQuat(block.quaternion);
+            try {
+              block.scale[_axR] = -Math.abs(block.scale[_axR]);
+              bakeMirrorIntoGeometry(block, _axR);
+              block.userData.mirrorParity = 1;
+              block.userData.mirrorAxis = _axR;
+            } catch (e) { block.userData.mirrorParity = 0; block.userData.mirrorAxis = null; }
+          } else {
+            block.userData.mirrorParity = 0;
+            block.userData.mirrorAxis = null;
+          }
         }
         // NSI HATCH: pulihkan status buka/tutup (sama seperti Door)
         if (s.blockSlug === 'hatch' || s.hatchAngle !== null && s.hatchAngle !== undefined) {
@@ -31097,6 +31291,22 @@ backdropFilter: 'none',boxShadow:'0 16px 48px rgba(0,0,0,0.5), 0 0 24px rgba(99,
                     // Paint-to-block mode: apply hex ke semua targetMeshes (clicked + selected)
                     if (colorPicker.targetMeshes) {
                       colorPicker.targetMeshes.forEach(mesh => {
+                        // BAB 301: jangan pernah menulis material.color langsung
+                        // untuk NSI bercat terbatas — itu melewati allowlist
+                        // partMask dan membuat SELURUH badan ikut berwarna.
+                        const slug = mesh.userData && mesh.userData.blockSlug;
+                        if (slug === NSI_SW_SLUG) {
+                          try { paintSwitchLever(THREE, mesh, hex); } catch (e) {}
+                          return;
+                        }
+                        if (slug === NSI_BS_SLUG) {
+                          try { paintBigSwitch(THREE, mesh, hex); } catch (e) {}
+                          return;
+                        }
+                        if (slug === NSI_LV_SLUG) {
+                          try { paintLeverBar(THREE, mesh, hex); } catch (e) {}
+                          return;
+                        }
                         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
                         mats.forEach(m => {
                           if (!m) return;

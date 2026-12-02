@@ -239,6 +239,7 @@ function _paint(THREE, g, faces, cols, scales) {
   // `leverMask`, plus simpan faktor shading per vertex supaya repaint tetap
   // mempertahankan gradasi 0.86–1.0 (bukan warna rata).
   const lever = new Float32Array(pos.count);
+  const part = new Float32Array(pos.count);
   const shade = new Float32Array(pos.count);
   let vi = 0;
   for (let f = 0; f < faces.length; f++) {
@@ -251,12 +252,15 @@ function _paint(THREE, g, faces, cols, scales) {
       col[vi * 3 + 1] = Math.min(1, c.g * sc);
       col[vi * 3 + 2] = Math.min(1, c.b * sc);
       lever[vi] = isLever;
+      // BAB 301: 1 = bilah+kubah (boleh dicat), 2 = bingkai (immutable).
+      part[vi] = isLever ? 1 : 2;
       shade[vi] = sc;
       vi++;
     }
   }
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   g.setAttribute('leverMask', new THREE.BufferAttribute(lever, 1));
+  g.setAttribute('partMask', new THREE.BufferAttribute(part, 1));
   g.setAttribute('shadeFactor', new THREE.BufferAttribute(shade, 1));
   return g;
 }
@@ -561,11 +565,16 @@ export function paintSwitchLever(THREE, block, hex) {
   let touched = false;
   for (const g of geos) {
     const mask = g.getAttribute ? g.getAttribute('leverMask') : null;
+    const part = g.getAttribute ? g.getAttribute('partMask') : null;
     const c = g.getAttribute ? g.getAttribute('color') : null;
-    if (!mask || !c) continue;
+    if (!c) continue;
+    if (!part && !mask) continue;
     const shade = g.getAttribute('shadeFactor');
     for (let i = 0; i < c.count; i++) {
-      if (mask.getX(i) < 0.5) continue;
+      // Allowlist BAB 301: partMask 1 = bilah+kubah; 2 = bingkai (immutable).
+      // Geometri lama tanpa partMask → jatuh ke leverMask.
+      const boleh = part ? (part.getX(i) === 1) : (mask.getX(i) >= 0.5);
+      if (!boleh) continue;
       const s = shade ? shade.getX(i) : 1;
       c.setXYZ(i, Math.min(1, col.r * s), Math.min(1, col.g * s), Math.min(1, col.b * s));
       touched = true;

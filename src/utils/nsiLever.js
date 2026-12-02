@@ -124,6 +124,10 @@ function _paint(THREE, g, faces, cols, scales, masks) {
   }
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   g.setAttribute('barMask', new THREE.BufferAttribute(bar, 1));
+  // BAB 301: partMask 1 = batang tuas (satu-satunya bagian yang boleh dicat).
+  const part = new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) part[i] = bar[i] >= 0.5 ? 1 : 0;
+  g.setAttribute('partMask', new THREE.BufferAttribute(part, 1));
   g.setAttribute('shadeFactor', new THREE.BufferAttribute(shade, 1));
   return g;
 }
@@ -404,13 +408,16 @@ export function paintLeverBar(THREE, block, hex) {
   const st = block && block.userData && block.userData.lv;
   if (!st || !st.bar || !hex) return false;
   const g = st.bar.geometry;
+  const part = g.getAttribute('partMask');
   const mask = g.getAttribute('barMask'), c = g.getAttribute('color');
-  if (!mask || !c) return false;
+  if ((!part && !mask) || !c) return false;
   const shade = g.getAttribute('shadeFactor');
   const col = new THREE.Color(hex);
   let touched = false;
   for (let i = 0; i < c.count; i++) {
-    if (mask.getX(i) < 0.5) continue;
+    // Allowlist BAB 301: partMask 1 = batang tuas saja.
+    const boleh = part ? (part.getX(i) === 1) : (mask.getX(i) >= 0.5);
+    if (!boleh) continue;
     const s = shade ? shade.getX(i) : 1;
     c.setXYZ(i, Math.min(1, col.r*s), Math.min(1, col.g*s), Math.min(1, col.b*s));
     touched = true;
