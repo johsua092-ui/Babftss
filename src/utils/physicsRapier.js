@@ -290,6 +290,34 @@ export function removeBody(mesh) {
   }
 }
 
+/** Bangunkan body dynamic yang kehilangan support saat block fixed dihapus.
+ * Pemeriksaan AABB longgar pada bidang XZ mencari block di atas support; gravity
+ * Rapier akan menentukan gerak setelah body dibangunkan. */
+export function wakeBodiesAfterSupportRemoval(removed, remaining = []) {
+  if (!ready || !RAPIER || !removed || !Array.isArray(remaining)) return 0;
+  const a = halfExtentsOf(removed);
+  const ax0 = removed.position.x - a.x, ax1 = removed.position.x + a.x;
+  const az0 = removed.position.z - a.z, az1 = removed.position.z + a.z;
+  const top = removed.position.y + a.y;
+  let awakened = 0;
+  for (const mesh of remaining) {
+    if (!mesh || !mesh.userData || mesh.userData.anchored !== false) continue;
+    if (mesh.position.y < top - 0.02) continue;
+    const b = halfExtentsOf(mesh);
+    const bx0 = mesh.position.x - b.x, bx1 = mesh.position.x + b.x;
+    const bz0 = mesh.position.z - b.z, bz1 = mesh.position.z + b.z;
+    const overlapX = Math.min(ax1, bx1) - Math.max(ax0, bx0);
+    const overlapZ = Math.min(az1, bz1) - Math.max(az0, bz0);
+    if (overlapX <= 0.01 || overlapZ <= 0.01) continue;
+    const body = bodyByMesh.get(mesh);
+    if (!body) continue;
+    body.wakeUp();
+    body.setLinvel({ x: 0, y: -0.02, z: 0 }, true);
+    awakened++;
+  }
+  return awakened;
+}
+
 /**
  * COLLISION ON/OFF (fitur Property → tombol "Collision").
  *

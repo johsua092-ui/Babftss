@@ -37,6 +37,7 @@ const ROLE_BY_SLUG = {
   switch: BIND_ROLE_INPUT,
   big_switch: BIND_ROLE_INPUT,   // bab 287: NSI L3 #43 — sumber sinyal/daya
   lever: BIND_ROLE_INPUT,        // bab 295: NSI L3 #44 — sumber sinyal
+  sensor_block: BIND_ROLE_INPUT, // bab 305: NSI L3 #6 — SI + sensor (sumber sinyal)
   light_bulb: BIND_ROLE_OUTPUT,
 };
 

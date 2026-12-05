@@ -210,6 +210,8 @@ export const BLOCK_LIBRARY = [
   // bab 249: SWITCH (NSI L3 #40, database pemilik) — 1.3 x 1.1 x 2.3 studs.
   // FASE 1 = model (dua keadaan visual: MATI merah / NYALA hijau); mekanik
   // klik-toggle = FASE 2 (BAB 243). Material unlit vertex-color.
+  // bab 305: Sensor Block (NSI L3 #6) — SI + mechanical INPUT, tidak bisa dicat.
+  { slug: 'sensor_block',      name: 'Sensor Block', label: 'Sensor Block', roughness: 0.35, metalness: 0.05, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 3, nsiL3No: nsiL3No('Sensor Block') },
   { slug: 'switch',            name: 'Switch', label: 'Switch', roughness: 0.90, metalness: 0.0, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 3, nsiL3No: nsiL3No('Switch') },
   // bab 256: LIGHT BULB (NSI L3 #41, database pemilik) — 0.6 x 0.9 x 0.6 studs.
   // FASE 1 = model: bola kaca (alpha per-vertex) + leher + dudukan navy.

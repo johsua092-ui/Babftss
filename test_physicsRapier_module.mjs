@@ -92,7 +92,32 @@ console.log('=== 5. BLOCK DUDUK DI ATAS BLOCK ===');
 }
 
 console.log('');
-console.log('=== 6. PERFORMA: 200 block jatuh ===');
+console.log('=== 6. SUPPORT DIHAPUS: sleeper di atas wajib bangun dan jatuh ===');
+{
+  PH.clearAllBodies();
+  const bawah = mkBlock('stone_block', 0, 0.5, 0);
+  bawah.userData.anchored = true; PH.ensureBody(bawah); PH.sleepBody(bawah);
+  const atas = mkBlock('stone_block', 0, 1.5, 0);
+  atas.userData.anchored = false; PH.ensureBody(atas); PH.wakeBody(atas);
+  for (let i=0;i<240;i++) PH.stepWorld(THREE, [{mesh:atas}], PH.FIXED_DT, 0, [{mesh:bawah}]);
+  for (let i=0;i<120;i++) PH.stepWorld(THREE, [{mesh:atas}], PH.FIXED_DT, 0, [{mesh:bawah}]);
+  const yRest = atas.position.y;
+  const bodyAtas = atas.userData.__rapierBody;
+  const tidurSebelum = bodyAtas.isSleeping();
+  const vySebelum = bodyAtas.linvel().y;
+  check(yRest > 1.3 && yRest < 1.8, `block atas menyentuh support (y=${yRest.toFixed(3)})`);
+  PH.removeBody(bawah);
+  PH.wakeBodiesAfterSupportRemoval(bawah, [atas]);
+  const bangunSesudah = !bodyAtas.isSleeping();
+  const vySesudah = bodyAtas.linvel().y;
+  for (let i=0;i<120;i++) PH.stepWorld(THREE, [{mesh:atas}], PH.FIXED_DT, 0, []);
+  console.log('   asleep before=',tidurSebelum,'| awake after=',bangunSesudah,'| vy=',vySebelum.toFixed(3),'→',vySesudah.toFixed(3),'| y=',yRest.toFixed(3),'→',atas.position.y.toFixed(3));
+  check(tidurSebelum && bangunSesudah && vySesudah < -0.01, 'support removal wakes sleeping block with downward velocity');
+  check(atas.position.y < yRest - 0.05, 'block atas jatuh setelah support dihapus');
+}
+
+console.log('');
+console.log('=== 7. PERFORMA: 200 block jatuh ===');
 {
   const bs = [];
   for (let i=0;i<200;i++) {

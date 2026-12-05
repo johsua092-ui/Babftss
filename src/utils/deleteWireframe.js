@@ -26,6 +26,99 @@ import * as THREE from 'three';
 // tetap 0.13 unit di block 4x panjang (tidak ikut melar).
 export const FRAME_WORLD_WIDTH = 0.13;
 
+// bab 312 + 314: Sensor Block punya rangka 12 rusuk tepat di tepi kubus (tebal
+// dunia 0,04). Pita outline alat yang menempel di tepi MENUTUP rusuk itu —
+// terukur di app (pointer asli; detektor rangka ketat, 108 titik di 12 rusuk):
+// bebas 108/108 → hover Property 24/108, terpilih 47/108.
+// Perintah pemilik: rangka "tetap ada terus", dan garis outline wajib DI LUAR
+// Sensor ("bukan di dalamnya") — patch 312 yang menggeser pita ke dalam
+// DITOLAK pemilik dan diganti ini.
+// Untuk Sensor, kotak pita (shell) diperbesar KELUAR sejauh lebar pitanya
+// (unit DUNIA, konstan — tidak ikut skala) sehingga pita menempati
+// [tepi kubus .. tepi kubus + lebar], lalu fragment pita yang garis pandangnya
+// melintasi kubus Sensor (di depan ATAU di belakang) dibuang → pita hanya
+// terlihat di luar Sensor. Block biasa: uOutside = 0 (rumus lama persis).
+// bab 316: Sensor INVISIBLE (transparencyPct 100, aturan 313) tidak punya rangka
+// yang perlu dilindungi → outline-nya sama persis dengan block biasa (pita di tepi
+// kubus → tampak seperti kubus, seperti wooden block invisible yang diklik).
+// Perintah pemilik setelah membandingkan keduanya: cangkang luar berlubang "aneh".
+function _sensorHug(block) {
+  return !!(block && block.userData && block.userData.isSensor && block.userData.transparencyPct !== 100);
+}
+
+function _outlineOutside(block, frameWidth) {
+  return _sensorHug(block) ? frameWidth : 0;
+}
+
+/** Audit/tes: perbesaran keluar & lebar pita (unit dunia) sebuah handle outline. */
+export function outlineBandWorld(handle) {
+  const u = handle && handle.line && handle.line.material && handle.line.material.uniforms;
+  if (!u) return { outside: 0, width: 0 };
+  return { outside: u.uOutside ? u.uOutside.value : 0, width: u.uFrameWorld.value };
+}
+
+/** Kembar rumus shader (fragment): apakah garis pandang kamera→piksel pita
+ *  melintasi kubus Sensor [-0.5, 0.5]^3 di ruang lokal unit box? Dipakai tes
+ *  sebagai acuan; bukti sebenarnya = piksel di app. */
+export function rayCrossesSensorBox(camLocal, fragLocal) {
+  const c = [camLocal.x, camLocal.y, camLocal.z];
+  const f = [fragLocal.x, fragLocal.y, fragLocal.z];
+  let tEnter = -Infinity, tExit = Infinity;
+  for (let k = 0; k < 3; k++) {
+    const d = f[k] - c[k];
+    const inv = 1 / (d === 0 ? 1e-8 : d);
+    const ta = (-0.5 - c[k]) * inv, tb = (0.5 - c[k]) * inv;
+    tEnter = Math.max(tEnter, Math.min(ta, tb));
+    tExit = Math.min(tExit, Math.max(ta, tb));
+  }
+  // hanya garis pandang yang BENAR-BENAR menembus (chord > epsilon); menyinggung tidak.
+  return tExit > tEnter + 1e-4 && tExit > 0.0;
+}
+
+/** Kembar rumus vertex shader (bab 315): titik cangkang Sensor = proyeksi vertex
+ *  ke kotak Sensor [-0,5, 0,5]^3, lalu didorong keluar sejauh radius (lokal) di
+ *  arah bebas — kubus Sensor "dibalut bola" → jarak ke Sensor rata di semua sisi. */
+export function sensorShellPoint(position, radiusLocal) {
+  const inner = new THREE.Vector3(
+    Math.max(-0.5, Math.min(0.5, position.x)),
+    Math.max(-0.5, Math.min(0.5, position.y)),
+    Math.max(-0.5, Math.min(0.5, position.z)),
+  );
+  const dir = new THREE.Vector3(
+    (position.x - inner.x) / radiusLocal.x,
+    (position.y - inner.y) / radiusLocal.y,
+    (position.z - inner.z) / radiusLocal.z,
+  );
+  if (dir.lengthSq() < 1e-12) return inner;
+  dir.normalize();
+  return new THREE.Vector3(
+    inner.x + radiusLocal.x * dir.x,
+    inner.y + radiusLocal.y * dir.y,
+    inner.z + radiusLocal.z * dir.z,
+  );
+}
+
+// bab 315: geometri cangkang Sensor. Kotak bersubdivisi yang koordinatnya ditebar
+// memuai (Chebyshev: padat di dekat tepi/pojok) supaya pembulatan tepi mulus dengan
+// sedikit segitiga; setengah-ukuran = 0,5 + lebar pita terlebar. Radius akhir
+// ditentukan di vertex shader (lebar peta masing-masing), unit dunia.
+const SENSOR_SHELL_SEGMENTS = 32;
+let sensorShellGeo = null;
+function getSensorShellGeometry() {
+  if (sensorShellGeo) return sensorShellGeo;
+  const half = 0.5 + FRAME_WORLD_WIDTH;
+  const geo = new THREE.BoxGeometry(1, 1, 1, SENSOR_SHELL_SEGMENTS, SENSOR_SHELL_SEGMENTS, SENSOR_SHELL_SEGMENTS);
+  const pos = geo.getAttribute('position');
+  const spread = (c) => -Math.cos(Math.PI * (c + 0.5)) * half;   // -0,5..0,5 serata → padat di tepi
+  for (let i = 0; i < pos.count; i++) {
+    pos.setXYZ(i, spread(pos.getX(i)), spread(pos.getY(i)), spread(pos.getZ(i)));
+  }
+  pos.needsUpdate = true;
+  geo.userData.sensorShell = true;
+  sensorShellGeo = geo;
+  return geo;
+}
+
 let sharedGeo = null;
 const matCache = new Map();
 
@@ -36,26 +129,66 @@ function getSharedGeometry() {
   return sharedGeo;
 }
 
+/** bab 315: Sensor (yang terlihat) memakai geometri cangkang (bersubdivisi),
+ *  block biasa & Sensor invisible: unit box. */
+function _shellGeometry(block) {
+  return _sensorHug(block) ? getSensorShellGeometry() : getSharedGeometry();
+}
+
 const FRAME_VERT = /* glsl */ `
+  uniform float uOutside;
   varying vec3 vLocalPos;
+  varying vec3 vSurfPos;
   varying vec3 vWorldScale;
+  varying vec3 vCamLocal;
   void main() {
     vLocalPos = position;
     // Extract world scale dari modelMatrix (panjang kolom = scale per sumbu)
-    vWorldScale = vec3(
-      length(modelMatrix[0].xyz),
-      length(modelMatrix[1].xyz),
-      length(modelMatrix[2].xyz)
-    );
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vec3 c0 = modelMatrix[0].xyz, c1 = modelMatrix[1].xyz, c2 = modelMatrix[2].xyz;
+    vWorldScale = vec3(length(c0), length(c1), length(c2));
+    // bab 314/315: Sensor → cangkang di LUAR Sensor sejauh uOutside (unit dunia,
+    // tidak ikut skala): vertex diproyeksikan ke kotak Sensor lalu didorong keluar
+    // sejaujut radius di arah bebas (kembar: sensorShellPoint). Kotak Sensor
+    // "dibalut bola" → jarak rata di semua sisi ("tepat menyelimuti").
+    vec3 p = position;
+    if (uOutside > 0.0) {
+      vec3 r = uOutside / vWorldScale;
+      vec3 inner = clamp(position, vec3(-0.5), vec3(0.5));
+      vec3 d = (position - inner) / r;
+      p = inner + r * normalize(d);
+    }
+    vSurfPos = p;   // posisi SEBENARNYA permukaan shell (unit box asli) — acuan garis pandang
+    // Kamera di ruang lokal unit box (modelMatrix = rotasi×skala + translasi).
+    vec3 rel = cameraPosition - modelMatrix[3].xyz;
+    vCamLocal = vec3(dot(rel, c0) / dot(c0, c0), dot(rel, c1) / dot(c1, c1), dot(rel, c2) / dot(c2, c2));
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
   }
 `;
 const FRAME_FRAG = /* glsl */ `
   uniform float uFrameWorld;
+  uniform float uOutside;
   uniform vec3 uColor;
   varying vec3 vLocalPos;
+  varying vec3 vSurfPos;
   varying vec3 vWorldScale;
+  varying vec3 vCamLocal;
   void main() {
+    // bab 314/315: buang bagian cangkang yang garis pandang kamera↔piksel BENAR-BENAR
+    // menembus kubus Sensor [-0.5, 0.5]^3 (menimpa Sensor; singgungan tidak dihitung)
+    // → cangkang hanya tampak DI LUAR Sensor, menempel rapi di tepinya.
+    if (uOutside > 0.0) {
+      vec3 rd = vSurfPos - vCamLocal;
+      rd += (vec3(1.0) - abs(sign(rd))) * 1e-8;          // hindari pembagian nol
+      vec3 inv = 1.0 / rd;
+      vec3 ta = (vec3(-0.5) - vCamLocal) * inv;
+      vec3 tb = (vec3(0.5) - vCamLocal) * inv;
+      vec3 tmin = min(ta, tb), tmax = max(ta, tb);
+      float tEnter = max(max(tmin.x, tmin.y), tmin.z);
+      float tExit = min(min(tmax.x, tmax.y), tmax.z);
+      if (tExit > tEnter + 1e-4 && tExit > 0.0) discard;
+      gl_FragColor = vec4(uColor, 1.0);   // cangkang Sensor: seluruh permukaan = garis outline
+      return;
+    }
     // Posisi lokal unit box: -0.5..+0.5. Jarak ke tepi per sumbu:
     // distToEdge.x = 0.5 - |vLocalPos.x| (di wajah manapun).
     // Band dunia konstan: pixel di-dalam band jika jarak lokal ke tepi
@@ -74,7 +207,9 @@ const FRAME_FRAG = /* glsl */ `
     // min over non-normal axes < uFrameWorld. Normal axis dideteksi via
     // pos terbesar absolut == 0.5 (wajah unit box).
     vec3 distLocal = vec3(0.5) - abs(vLocalPos);          // jarak lokal ke tepi per sumbu
-    vec3 distWorld = distLocal * vWorldScale;               // jarak dunia
+    // bab 314: kotak Sensor diperbesar → jarak dunia ke tepi KOTAK BESAR
+    // = (0.5-|pos|) * (ukuran asli + 2*perbesaran). uOutside = 0 → rumus lama.
+    vec3 distWorld = distLocal * (vWorldScale + 2.0 * uOutside);   // jarak dunia
     // Sumbu wajah (normal): |pos| == 0.5 → distLocal ~ 0 → distWorld ~ 0.
     // Wajah X: pixel di tengah wajah punya pos.y/z bervariasi, distWorld.y/z
     // menentukan band. distWorld.x ~ 0 selalu — MAKSUDNYA wajah ini sendiri
@@ -105,18 +240,21 @@ const FRAME_FRAG = /* glsl */ `
   }
 `;
 
-function getMaterial(hexColor) {
+function getMaterial(hexColor, outside = 0) {
   // Normalisasi ke key string
   const key = (hexColor instanceof THREE.Color) ? '#' + hexColor.getHexString()
     : typeof hexColor === 'number' ? '#' + new THREE.Color(hexColor).getHexString()
     : String(hexColor);
-  if (!matCache.has(key)) {
+  // bab 312/314: material Sensor (pita di luar) wajib cache terpisah dari block biasa.
+  const ck = outside > 0 ? key + '|o' + outside : key;
+  if (!matCache.has(ck)) {
     let color;
     if (typeof hexColor === 'number') color = new THREE.Color(hexColor);
     else color = new THREE.Color(key);
-    matCache.set(key, new THREE.ShaderMaterial({
+    matCache.set(ck, new THREE.ShaderMaterial({
       uniforms: {
         uFrameWorld: { value: FRAME_WORLD_WIDTH },
+        uOutside: { value: outside },
         uColor: { value: color },
       },
       vertexShader: FRAME_VERT,
@@ -130,7 +268,7 @@ function getMaterial(hexColor) {
       polygonOffsetUnits: -2,
     }));
   }
-  return matCache.get(key);
+  return matCache.get(ck);
 }
 
 /**
@@ -141,7 +279,7 @@ function getMaterial(hexColor) {
 export function attachPaintedFrame(block, hexColor) {
   if (!block) return null;
   if (block.userData.__deleteOutline) return block.userData.__deleteOutline;
-  const shell = new THREE.Mesh(getSharedGeometry(), getMaterial(hexColor));
+  const shell = new THREE.Mesh(_shellGeometry(block), getMaterial(hexColor, _outlineOutside(block, FRAME_WORLD_WIDTH)));
   // Ukuran shell = bounding box LOCAL geometry block (unit box standar
   // untuk kubus library; mesh import GLB menyesuaikan bbox lokalnya).
   try {
@@ -159,10 +297,52 @@ export function attachPaintedFrame(block, hexColor) {
   } catch (e) { /* geometry aneh → fallback scale 1 */ }
   block.add(shell);
   shell.raycast = () => {};
+  // bab 314: kotak pita Sensor diperbesar di shader (bola pembatas geometri tidak
+  // mencakupnya) → jangan ikut frustum culling, supaya pita tidak terpotong di tepi layar.
+  shell.frustumCulled = !(block.userData && block.userData.isSensor);
   shell.renderOrder = 2;
-  const handle = { line: shell };
+  const handle = { line: shell, hexColor };
   block.userData.__deleteOutline = handle;
   return handle;
+}
+
+/** bab 316: setelah Sensor berubah terlihat ↔ invisible, pasang ulang outline yang
+ *  sedang terpasang supaya bentuknya mengikuti (cangkang ↔ pita tepi kubus).
+ *  Warna & lebar pita diambil dari handle lama. Mengembalikan jumlah yang dipasang ulang. */
+export function refitSensorOutlines(block) {
+  const ud = block && block.userData;
+  if (!ud || !ud.isSensor) return 0;
+  let n = 0;
+  if (ud.__propHoverOutline && ud.__propHoverOutline.hexColor) {
+    const hex = ud.__propHoverOutline.hexColor;
+    detachToolHoverOutline(block); attachToolHoverOutline(block, hex); n++;
+  }
+  if (ud.__toolSelOutline && ud.__toolSelOutline.hexColor) {
+    const hex = ud.__toolSelOutline.hexColor;
+    detachToolSelectOutline(block); attachToolSelectOutline(block, hex); n++;
+  }
+  if (ud.__deleteOutline && ud.__deleteOutline.hexColor) {
+    const hex = ud.__deleteOutline.hexColor;
+    detachDeleteWireframe(block); attachPaintedFrame(block, hex); n++;
+  }
+  return n;
+}
+
+/** bab 316: dipanggil tiap frame untuk Sensor. Bila Sensor baru saja berubah
+ *  terlihat ↔ invisible (transparencyPct), outline yang sedang terpasang dipasang
+ *  ulang supaya bentuknya mengikuti. `setSensorTransparency` sudah menerapkan
+ *  transparansinya sendiri, jadi perubahan mode WAJIB dilacak di sini — jangan
+ *  mengandalkan nilai balik syncSensorTransparency (terbukti terlambat di app:
+ *  Sensor invisible masih bergaris cangkang, Sensor terlihat masih bergaris kubus).
+ *  Mengembalikan true bila ada outline yang dipasang ulang. */
+export function syncSensorOutlineMode(block) {
+  const ud = block && block.userData;
+  if (!ud || !ud.isSensor) return false;
+  const mode = ud.transparencyPct === 100 ? 'tepi-kubus' : 'cangkang';
+  if (ud.__outlineMode === undefined) { ud.__outlineMode = mode; return false; }
+  if (ud.__outlineMode === mode) return false;
+  ud.__outlineMode = mode;
+  return refitSensorOutlines(block) > 0;
 }
 
 /** Wrapper delete — merah darah HDR (perilaku lama tidak berubah). */
@@ -193,11 +373,11 @@ export function attachDeleteWireframe(block) {
 export const TOOL_SEL_WIDTH = 0.045;   // tipis (block terpilih)
 export const PROP_COLOR = '#12B34A';   // hijau property (1 orang luar)
 
-function getMaterialWidth(hexColor, frameWidth) {
+function getMaterialWidth(hexColor, frameWidth, outside = 0) {
   const key = (hexColor instanceof THREE.Color) ? '#' + hexColor.getHexString()
     : typeof hexColor === 'number' ? '#' + new THREE.Color(hexColor).getHexString()
     : String(hexColor);
-  const ck = key + '|' + frameWidth;
+  const ck = key + '|' + frameWidth + (outside > 0 ? '|o' + outside : '');
   if (!matCache.has(ck)) {
     let color;
     if (typeof hexColor === 'number') color = new THREE.Color(hexColor);
@@ -205,6 +385,7 @@ function getMaterialWidth(hexColor, frameWidth) {
     matCache.set(ck, new THREE.ShaderMaterial({
       uniforms: {
         uFrameWorld: { value: frameWidth },
+        uOutside: { value: outside },
         uColor: { value: color },
       },
       vertexShader: FRAME_VERT,
@@ -226,7 +407,7 @@ function attachFrameSlot(block, slot, hexColor, frameWidth) {
   if (!block) return null;
   if (!block.userData) block.userData = {};
   if (block.userData[slot]) return block.userData[slot];
-  const shell = new THREE.Mesh(getSharedGeometry(), getMaterialWidth(hexColor, frameWidth));
+  const shell = new THREE.Mesh(_shellGeometry(block), getMaterialWidth(hexColor, frameWidth, _outlineOutside(block, frameWidth)));
   try {
     block.geometry.computeBoundingBox();
     const bb = block.geometry.boundingBox;
@@ -242,8 +423,11 @@ function attachFrameSlot(block, slot, hexColor, frameWidth) {
   } catch (e) { /* geometry aneh → fallback scale 1 */ }
   block.add(shell);
   shell.raycast = () => {};
+  // bab 314: kotak pita Sensor diperbesar di shader (bola pembatas geometri tidak
+  // mencakupnya) → jangan ikut frustum culling, supaya pita tidak terpotong di tepi layar.
+  shell.frustumCulled = !(block.userData && block.userData.isSensor);
   shell.renderOrder = 2;
-  const handle = { line: shell };
+  const handle = { line: shell, hexColor };
   block.userData[slot] = handle;
   return handle;
 }
@@ -371,4 +555,5 @@ export function disposeDeleteWireframeMaterial() {
   }
   matCache.clear();
   if (sharedGeo) { try { sharedGeo.dispose(); } catch (e) {} sharedGeo = null; }
+  if (sensorShellGeo) { try { sensorShellGeo.dispose(); } catch (e) {} sensorShellGeo = null; }
 }

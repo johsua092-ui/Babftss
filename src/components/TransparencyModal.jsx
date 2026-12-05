@@ -32,7 +32,7 @@ const MIN_PCT = 0;
 const MAX_PCT = 100;
 const TEMPLATES = [0, 25, 50, 75, 100];
 
-export default function TransparencyModal({ value = 0, onConfirm, onCancel }) {
+export default function TransparencyModal({ value = 0, onConfirm, onCancel, isSensor = false }) {
   const [input, setInput] = useState(String(value ?? 0));
   const [closing, setClosing] = useState(false);
   const isPicker = true; // selalu jendela bebas (bisa ditutup klik luar/Escape)
@@ -136,11 +136,19 @@ export default function TransparencyModal({ value = 0, onConfirm, onCancel }) {
             </div>
           </div>
 
+          {/* bab 313: Sensor Block hanya mengenal 0% dan 100% (aturan pemilik) */}
+          {isSensor ? (
+            <p style={{ margin: '0 0 18px 0', fontSize: 13, color: '#cbd5e1', lineHeight: 1.6 }}>
+              <b>Sensor Block</b> hanya mengenal <b>0%</b> (kelihatan) dan <b>100%</b> (invisible).
+              Nilai lain <b>diabaikan</b> — Sensor tidak berubah.
+            </p>
+          ) : (
           <p style={{ margin: '0 0 18px 0', fontSize: 13, color: '#cbd5e1', lineHeight: 1.6 }}>
             Masukkan <b>bilangan bulat</b> 0–100. <b>0%</b> = block solid (tanpa efek
             transparan), <b>100%</b> = invisible total. Hanya angka bulat (tanpa koma).
             Satuan <b>%</b> hanya penanda visual.
           </p>
+          )}
 
           {/* INPUT MANUAL */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>

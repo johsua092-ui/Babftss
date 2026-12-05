@@ -44,7 +44,7 @@ import {
   disposeDeleteWireframeMaterial, setDeleteWireframeResolution,
   attachPropertyHoverOutline, detachPropertyHoverOutline,
   attachToolSelectOutline, detachToolSelectOutline, toolOutlineColor, TOOL_OUTLINE_COLORS,
-  attachToolHoverOutline, detachToolHoverOutline, detachAllToolOutlines,
+  attachToolHoverOutline, detachToolHoverOutline, detachAllToolOutlines, syncSensorOutlineMode,
 } from '../utils/deleteWireframe.js';
 import { disposeCrystalResources } from '../utils/ballCenterDesign.js';
 import { BLOCK_LIBRARY, DEFAULT_BLOCK_SLUG, getBlockDef, getBlockTexture, getBlockIconPath, BLOCK_PLACEHOLDER, preloadBlockTextures, makeBlockMaterial, attachBlockGlow, detachBlockGlow, setGoldEnvRenderer } from '../utils/blockMaterials.js';
@@ -72,8 +72,20 @@ import {
   NSI_LV_SLUG, LV_ON_TILT, LV_OFF_TILT, LV_BBOX,
   attachLeverParts, setLeverState, stepLever, paintLeverBar,
 } from '../utils/nsiLever.js';
+// bab 305: Sensor Block (NSI L3 #6) — SI + mechanical INPUT. Tidak bisa dicat;
+// collision default OFF; HIJAU bila volume-nya ditembus block/avatar.
+import {
+  NSI_SENSOR_SLUG, attachSensorParts, setSensorState, updateSensorViewCues,
+  sensorWorldBox, blockWorldBox, spawnBoxOutside, applySensorScaleCompensation,
+  setSensorTransparency, syncSensorTransparency,
+} from '../utils/nsiSensor.js';
+// bab 317: transparansi block = satu sumber kebenaran (data + tampilan ditulis
+// bersama); dibawa ke SEMUA hasil penggandaan + undo/redo.
+import { applyBlockTransparency, blockTransparencyPct, carryBlockTransparency } from '../utils/blockTransparency.js';
+import { updateSensorMotionCache } from '../utils/sensorMotionCache.js';
+import { shouldSensorBlockFall, shouldSensorMoveSelf, updateSensorBlockFallState, calculateTopFacePlacement, calculateSensorTopPlacement, calculateSensorFacePlacement, sensorLatchEligible, sensorActivationState, updateSensorTriggerLatch, resetSensorTriggerState, isSensorHitObject, syncSensorBinding } from '../utils/sensorBehavior.js';
 // NSI (Non-Scalable Item) — 2026-10-04: geometri khusus (Wedge) + deteksi NSI.
-import { makeNsiGeometry, isNsi, NSI_WEDGE_COLOR, getNsiSize, hasFacing, makeFacingArrowGeometry, NSI_FACING_ARROW_COLOR, directionFromVector, NSI_FACING_DEFAULT_SLUG, getFacingArrowTopY, DOOR_HINGE_X, DOOR_OPEN_ANGLE, HATCH_HINGE_X, HATCH_OPEN_ANGLE, makeSmallTreasureLidGeometry, makeSmallTreasureFullGeometry, makeSmallTreasureBodyGeometry, ST_HINGE_Y, ST_HINGE_Z, ST_OPEN_ANGLE, makeMediumTreasureLidGeometry, makeMediumTreasureFullGeometry, makeMediumTreasureBodyGeometry, MT_HINGE_Y, MT_HINGE_Z, MT_OPEN_ANGLE, makeBigTreasureLidGeometry, makeBigTreasureFullGeometry, makeBigTreasureBodyGeometry, BT_HINGE_Y, BT_HINGE_Z, BT_OPEN_ANGLE, NSI_TC_SLUG,
+import { makeNsiGeometry, isNsi, isNsiSi, isNsiNonSi, NSI_WEDGE_COLOR, getNsiSize, hasFacing, makeFacingArrowGeometry, NSI_FACING_ARROW_COLOR, directionFromVector, NSI_FACING_DEFAULT_SLUG, getFacingArrowTopY, DOOR_HINGE_X, DOOR_OPEN_ANGLE, HATCH_HINGE_X, HATCH_OPEN_ANGLE, makeSmallTreasureLidGeometry, makeSmallTreasureFullGeometry, makeSmallTreasureBodyGeometry, ST_HINGE_Y, ST_HINGE_Z, ST_OPEN_ANGLE, makeMediumTreasureLidGeometry, makeMediumTreasureFullGeometry, makeMediumTreasureBodyGeometry, MT_HINGE_Y, MT_HINGE_Z, MT_OPEN_ANGLE, makeBigTreasureLidGeometry, makeBigTreasureFullGeometry, makeBigTreasureBodyGeometry, BT_HINGE_Y, BT_HINGE_Z, BT_OPEN_ANGLE, NSI_TC_SLUG,
   LP_LIGHT_Y, LP_LIGHT_COLOR, LP_LIGHT_INTENSITY, LP_LIGHT_DISTANCE, LP_LIGHT_DECAY,
   NSI_LP_SLUG,
   TC_FLAME_BASE_Y, TC_FLAME_H, TC_FLAME_R, TC_LIGHT_Y, TC_LIGHT_COLOR, TC_LIGHT_INTENSITY, TC_LIGHT_DISTANCE, TC_LIGHT_DECAY,
@@ -148,7 +160,7 @@ if (typeof window !== 'undefined') {
 import {
   FIXED_DT, MAX_FRAME_DT, GRAVITY,
   initRapierPhysics, isReady as physicsReady,
-  ensureBody, wakeBody, sleepBody, stepWorld, removeBody,
+  ensureBody, wakeBody, sleepBody, stepWorld, removeBody, wakeBodiesAfterSupportRemoval,
   setBodyCollision, hasBody,
 } from '../utils/physicsRapier.js';
 
@@ -292,6 +304,7 @@ const CLONE_PART_BUILDERS = {
   switch: (THREE, dst, on) => attachSwitchParts(THREE, dst, on),
   big_switch: (THREE, dst, on) => attachBigSwitchParts(THREE, dst, on),
   lever: (THREE, dst, on) => attachLeverParts(THREE, dst, on),
+  sensor_block: (THREE, dst, on) => attachSensorParts(THREE, dst, on),
 };
 function registerClonePartBuilder(slug, fn) {
   if (typeof slug === 'string' && slug && typeof fn === 'function') {
@@ -376,6 +389,7 @@ const MIRROR_STATE_SYNC = {
 //   • mirror dua kali TIDAK kembali ke asal (selalu bercermin)
 // Aturan benar: clone MENYALIN paritas; mirror MEMBALIK paritas.
 // Setiap blok menyimpan `userData.mirrorParity` (0/1) + `mirrorAxis`.
+let sensorPrevY = null; // WeakMap mesh → {y, p:{x,y,z}} utk deteksi jatuh/gerak sensor
 function nsiParityOf(block) {
   const u = block && block.userData;
   return (u && u.mirrorParity === 1) ? 1 : 0;
@@ -1022,7 +1036,7 @@ export default function BlockSimulator3D({ setPage }) {
           // ── NSI (2026-10-04, permintaan user): blok NSI TIDAK boleh dipulihkan
           // saat tool = scale — bagi scale, hitbox NSI "hilang" (tidak bisa
           // diklik/dipilih). Tool lain tetap memulihkan seperti biasa.
-          && !(tool === 'scale' && isNsi(remembered.userData && remembered.userData.blockSlug))) {
+          && !(tool === 'scale' && isNsiNonSi(remembered.userData && remembered.userData.blockSlug))) {
         threeRef.current.selectedBlocks.add(remembered);
         // JEBAKAN TDZ: `highlightSelected` dideklarasikan JAUH di bawah
         // (~baris 13900) — memanggilnya di sini = "Cannot access before
@@ -1342,6 +1356,11 @@ export default function BlockSimulator3D({ setPage }) {
                 const _axG = mirrorAxisFor(sourceBlock, sourceBlock.quaternion);
                 ghost.scale[_axG] = -Math.abs(ghost.scale[_axG]);
                 bakeMirrorIntoGeometry(ghost, _axG);
+                // BAB 305 (regresi terukur): sumbu cermin WAJIB disimpan.
+                // Tanpa ini, clone berikutnya mengukur ulang sumbu dan bisa
+                // memilih sumbu lain → pose paddle berbeda dari sumber
+                // (terukur: sumber −2,618 → clone +2,618).
+                ghost.userData.mirrorAxis = _axG;
               } catch (e) {}
             } else {
               // ── bab 223 ronde 2 (laporan user "clone sign → teks hilang"): ──
@@ -1357,7 +1376,8 @@ export default function BlockSimulator3D({ setPage }) {
               //    bercermin (bagian dibangun ulang = paritas 0). ──
               if (_wantP === 1) {
                 try {
-                  const _axP = pickVisibleMirrorAxis(ghost, mirrorAxisFromQuat(ghost.quaternion));
+                  const _axP = sourceBlock.userData.mirrorAxis
+                    || pickVisibleMirrorAxis(ghost, mirrorAxisFromQuat(ghost.quaternion));
                   ghost.scale[_axP] = -Math.abs(ghost.scale[_axP]);
                   bakeMirrorIntoGeometry(ghost, _axP);
                   ghost.userData.mirrorAxis = _axP;
@@ -1365,6 +1385,9 @@ export default function BlockSimulator3D({ setPage }) {
               }
             }
             nsiMarkParity(ghost, _wantP, ghost.userData.mirrorAxis);
+            // bab 317: transparansi sumber ikut ke ghost (Sensor invisible tetap
+            // invisible). SETELAH bagian NSI dibangun, SEBELUM outline memakai mesh.
+            carryBlockTransparency(sourceBlock, ghost);
             scene.add(ghost);
             threeRef.current.blocks.push(ghost);
             threeRef.current.cloneGhost = ghost;
@@ -1415,6 +1438,14 @@ export default function BlockSimulator3D({ setPage }) {
               try {
                 if (threeRef.current.syncDoorUserDataFn) threeRef.current.syncDoorUserDataFn(sourceBlock.userData, ghost.userData);
               } catch (e) {}
+              // BAB 305 (regresi terukur): CLONE dari blok bercermin ikut
+              // di-bake di atas (paritas 1). Sync di atas MENIMPA sudut hasil
+              // bake dengan sudut sumber (terukur: −2,618 → +2,618). Turunkan
+              // ULANG state dari transform anak hasil bake (flag door/treasure
+              // tetap tersalin; hanya state animasi yang dikoreksi).
+              if (_wantP === 1) {
+                try { syncMirrorStateAfterBake(THREE, ghost, ghost.userData.mirrorAxis); } catch (e) {}
+              }
             }
             console.log('[Phase 50 v9] Auto-create ghost + attach gizmo saat switch ke', tool);
           }
@@ -1484,8 +1515,10 @@ export default function BlockSimulator3D({ setPage }) {
         const _sc = threeRef.current.selectedBlocks;
         const _objs = _sc ? Array.from(_sc) : [];
         const _tcObj = tc && tc.object;
-        const _isNsiSel = _objs.some(b => b && b.userData && isNsi(b.userData.blockSlug))
-          || (_tcObj && _tcObj.userData && isNsi(_tcObj.userData.blockSlug));
+        // BAB 241.5: hanya NSI yang BUKAN anggota SI yang diblokir. Sensor
+        // Block (Database #6) adalah NSI yang jadi SI → boleh di-scale.
+        const _isNsiSel = _objs.some(b => b && b.userData && isNsiNonSi(b.userData.blockSlug))
+          || (_tcObj && _tcObj.userData && isNsiNonSi(_tcObj.userData.blockSlug));
         if (_isNsiSel) {
           if (threeRef.current.setGizmoVisible) threeRef.current.setGizmoVisible(false);
           if (tc) tc.detach();
@@ -15181,7 +15214,9 @@ Now you can apply Displacement for detailed effect.`);
           try {
             const _o = transformControls.object;
             const _kids = (_o && _o.isGroup && _o.children) ? _o.children : [_o];
-            const _hasNsi = _kids.some(k => k && k.userData && isNsi(k.userData.blockSlug));
+            // BAB 241.5: hanya NSI non-SI yang diblokir saat drag. Sensor Block
+            // (NSI→SI) gizmo scale-nya BOLEH dipakai.
+            const _hasNsi = _kids.some(k => k && k.userData && isNsiNonSi(k.userData.blockSlug));
             if (_hasNsi) {
               if (threeRef.current.setGizmoVisible) threeRef.current.setGizmoVisible(false);
               transformControls.detach();
@@ -15474,15 +15509,28 @@ Now you can apply Displacement for detailed effect.`);
                   // FIX: bidang cermin = posisi group SETELAH digeser
                   // (startGroupPos + delta) → hasil di SISI YANG SAMA dengan arah
                   // geser. Terukur: drag +X 5 → mirror di x=+10 (kanan) ✓.
-                  const _ax = _mc.axisKey || 'x';
-                  const _pc = _mc.startGroupPos[_ax] + (_delta[_ax] || 0);
-                  const _pos = { x: _px, y: _py, z: _pz };
-                  _pos[_ax] = 2 * _pc - _pos[_ax];
-                  dup.position.set(_pos.x, _pos.y, _pos.z);
-                  dup.quaternion.copy(it.quat);
-                  dup.scale.copy(it.scale);
-                  mirrorQuaternionAxis(dup.quaternion, it.quat, _ax);
-                  dup.scale[_ax] = -dup.scale[_ax];
+                  // BAB 305: CLONE dari blok bercermin ≠ MIRROR. Clone harus
+                  // TAMPIL SAMA (posisi tidak dipantulkan, sumbu = sumbu asli
+                  // blok sumber). Dulu cabang ini memantulkan posisi memakai
+                  // sumbu group → clone melompat & pose berbeda dari sumber.
+                  const _klonDariCermin = (_tool === 'clone');
+                  const _ax = _klonDariCermin
+                    ? (src.userData.mirrorAxis || _mc.axisKey || 'x')
+                    : (_mc.axisKey || 'x');
+                  if (_klonDariCermin) {
+                    dup.position.set(_px, _py, _pz);
+                    dup.quaternion.copy(it.quat);
+                    dup.scale.copy(it.scale);
+                  } else {
+                    const _pc = _mc.startGroupPos[_ax] + (_delta[_ax] || 0);
+                    const _pos = { x: _px, y: _py, z: _pz };
+                    _pos[_ax] = 2 * _pc - _pos[_ax];
+                    dup.position.set(_pos.x, _pos.y, _pos.z);
+                    dup.quaternion.copy(it.quat);
+                    dup.scale.copy(it.scale);
+                    mirrorQuaternionAxis(dup.quaternion, it.quat, _ax);
+                    dup.scale[_ax] = -dup.scale[_ax];
+                  }
                   // ── FIX bab 174 (2026-10-12): jalur MULTI juga WAJIB di-BAKE. ──
                   // AKAR TERUKUR: jalur ini hanya memakai scale negatif → winding
                   //   terbalik (volume dunia NEGATIF = wajah menghadap DALAM →
@@ -15516,6 +15564,8 @@ Now you can apply Displacement for detailed effect.`);
                   } catch (e) {}
                 }
                 nsiMarkParity(dup, _wantP, dup.userData.mirrorAxis);
+                // bab 317: transparansi sumber ikut ke tiap duplikat (jalur MULTI).
+                carryBlockTransparency(src, dup);
                 try {
                   const _fw = new THREE.Vector3(0, 0, -1).applyQuaternion(dup.quaternion);
                   dup.userData.facing = directionFromVector(_fw.x, _fw.z);
@@ -16699,6 +16749,198 @@ Now you can apply Displacement for detailed effect.`);
           if (!_lb2 || !_lb2.userData || !_lb2.userData.isLever) continue;
           try { stepLever(_lb2); } catch (e) {}
         }
+        // ── NSI SENSOR BLOCK L3 #6 (bab 305): DETEKSI VOLUME ──
+        // ATURAN MUTLAK PEMILIK (2026-12-03):
+        //  • Block di SAMPING / DI ATAS kulit sensor (anchor ATAU unanchor)
+        //    → TIDAK menyalakan. Wajib MENEMBUS ke perut (volume dalam 0,88³).
+        //  • Block yang DITARUH langsung ke perut (anchor/unanchor) → TIDAK menyalakan.
+        //  • HANYA block UNANCHOR yang DIJATUHKAN dari atas, MASUK volume
+        //    (impact/jatuh), lalu diam di area → HIJAU terus sampai dihapus/pindah.
+        //  • Avatar player di dalam area → HIJAU terus; keluar → merah.
+        //  • Sensor sendiri (collision off) jatuh menembus block → boleh ON.
+        {
+          let _adaSensor = false;
+          for (let _sn0 = 0; _sn0 < _blocks.length; _sn0++) {
+            const _s0 = _blocks[_sn0];
+            if (_s0 && _s0.userData && _s0.userData.isSensor) { _adaSensor = true; break; }
+          }
+          if (_adaSensor) {
+            let _sensorBerubah = false;
+            // deteksi JATUH: unanchor + turun sejak frame lalu
+            // WeakMap module-scope: dua animate loop (StrictMode) TIDAK saling
+            // menghabiskan delta jatuh (terukur: jatuhFrame=1,1,1,0,0... karena
+            // prevY dipakai bergantian → latch gagal).
+            if (!sensorPrevY) sensorPrevY = new WeakMap();
+            const _prevY = sensorPrevY;
+            const _jatuh = new Set();
+            const _senGerak = new Set();
+            const _firstSample = new Set(); // block yang baru pertama kali disampel
+            let _nUnanchor = 0; // sensor unanchor BERGERAK segala arah
+            for (let _bi = 0; _bi < _blocks.length; _bi++) {
+              const _b = _blocks[_bi];
+              if (!_b || !_b.userData) continue;
+              const _motion = updateSensorMotionCache(_prevY, _b);
+              if (_motion.first) _firstSample.add(_b.uuid);
+              // Block biasa hanya boleh memicu saat benar-benar unanchored dan jatuh.
+              if (_b.userData.anchored === false || (_b.userData.isSensor && _b.userData.noCollision === true)) {
+                _nUnanchor++;
+              }
+              updateSensorBlockFallState(_b, _motion, _jatuh);
+              // Sensor sendiri boleh mendeteksi gerak saat collision-off.
+              if (shouldSensorMoveSelf(_b, _motion)) _senGerak.add(_b.uuid);
+            }
+            let _avBox = null, _avDicek = false;
+            for (let _snI = 0; _snI < _blocks.length; _snI++) {
+              const _sen = _blocks[_snI];
+              if (!_sen || !_sen.userData || !_sen.userData.isSensor) continue;
+              const _st = _sen.userData.sensor;
+              if (!_st) continue;
+              if (!_st.hits) _st.hits = new Set();
+              if (!_st.prevInside) _st.prevInside = new Set();
+              let _on = false;
+              try {
+                const _vbox = sensorWorldBox(THREE, _sen);
+                const _senJatuh = _jatuh.has(_sen.uuid) || _senGerak.has(_sen.uuid);
+                const _hidup = new Set();
+                const _inside = new Set();
+                let _selfHit = false;           // hanya kondisi penetrasi Sensor frame ini
+                for (let _obI = 0; _obI < _blocks.length; _obI++) {
+                  const _ob = _blocks[_obI];
+                  if (!_ob || _ob === _sen) continue;
+                  if (!_ob.userData || !_ob.userData.isBlock) continue;
+                  if (_ob.userData.isToolOutline) continue;
+                  if (threeRef.current.cloneGhost === _ob) continue;
+                  const _obx = blockWorldBox(THREE, _ob);
+                  if (!_obx || !_vbox.intersectsBox(_obx)) continue;
+                  _hidup.add(_ob.uuid);
+                  // Sampel PERTAMA tidak dicatat sebagai "sudah di dalam":
+                  // saat FPS rendah, block yang jatuh dari atas bisa sudah
+                  // berada di perut pada sampel pertamanya → kalau dicatat,
+                  // latch mustahil terjadi (falling baru diketahui di sampel
+                  // kedua). spawnPos tetap menjaga aturan "ditaruh di perut
+                  // langsung = tidak menyalakan".
+                  if (!_firstSample.has(_ob.uuid)) _inside.add(_ob.uuid);
+                  // ── bab 307 ATURAN PEMILIK (2026-12-04): block ANCHOR di dalam
+                  //    area Sensor TIDAK boleh menyalakan. Kalau dulu sempat
+                  //    latch lalu pemilik meng-anchor block-nya, status hijau
+                  //    WAJIB dilepas saat itu juga.
+                  const _bolehTrigger = sensorLatchEligible(_ob);
+                  // Anchor menentukan kemampuan MEMULAI latch, bukan menghapus
+                  // latch yang sudah sah saat block unanchored.
+                  // MUTLAK: latch HANYA bila MASUK volume dari LUAR sambil JATUH.
+                  // Block ditaruh langsung di perut (posisi SPAWN di dalam)
+                  // TIDAK menyalakan, walau unanchor lalu jatuh sedikit.
+                  const _masukDariLuar = !_st.prevInside.has(_ob.uuid)
+                    && spawnBoxOutside(THREE, _ob, _vbox);
+                  const _selfPenetration = _senJatuh && _ob.userData.anchored === false;
+                  const _unanchorInside = _ob.userData.anchored === false
+                    && _st.prevInside.has(_ob.uuid);
+                  const _trigger = sensorActivationState({
+                    anchored: _ob.userData.anchored,
+                    entered: _masukDariLuar,
+                    falling: _jatuh.has(_ob.uuid),
+                    selfHit: _selfPenetration,
+                    overlapping: true,
+                    wasInside: _unanchorInside,
+                  });
+                  updateSensorTriggerLatch(_st.hits, _ob.uuid, {
+                    anchored: _ob.userData.anchored,
+                    entered: _masukDariLuar,
+                    falling: _jatuh.has(_ob.uuid),
+                    selfHit: _selfPenetration,
+                    overlapping: true,
+                    wasInside: _unanchorInside,
+                  });
+                  // Trigger yang sudah sah tetap latch setelah re-anchor; hanya
+                  // keluar/hapus atau reset fisik Sensor yang melepasnya.
+                  if (_st.hits.has(_ob.uuid)) _on = true;
+                  if (_trigger && _selfPenetration) { _on = true; _selfHit = true; }
+                }
+                _st.selfHit = _selfHit;
+                _st.prevInside = _inside;
+                // buang hit yang sudah keluar area / terhapus
+                for (const _u of _st.hits) if (!_hidup.has(_u)) _st.hits.delete(_u);
+                if (!_on) {
+                  if (!_avDicek) {
+                    _avDicek = true;
+                    const _av = threeRef.current.avatar;
+                    if (_av && _av.visible) {
+                      // Hitbox avatar KETAT (keluhan pemilik: badan belum nyentuh
+                        // tapi sudah nyala — Box3.setFromObject membawa bounding
+                        // anak/efek yang jauh lebih besar dari tubuh).
+                      const p = _av.position;
+                      _avBox = new THREE.Box3(
+                        new THREE.Vector3(p.x - 0.42, p.y - 0.1, p.z - 0.42),
+                        new THREE.Vector3(p.x + 0.42, p.y + 1.65, p.z + 0.42)
+                      );
+                    }
+                  }
+                  if (_avBox && _avBox.intersectsBox(_vbox)) _on = true;
+                }
+              } catch (e) {}
+              if (_st.on !== _on) {
+                try { setSensorState(THREE, _sen, _on); } catch (e) {}
+                // ── BAB 305c FIX (laporan pemilik): Sensor HIJAU tapi OUTPUT tetap
+                //    mati. AKAR TERUKUR: `binding.effectiveSignal` memprioritaskan
+                //    cache `signals` (diisi `adoptSignal` saat kabel disambung,
+                //    saat sensor masih merah = false). Cabang Sensor DULU hanya
+                //    memanggil `refreshOutputs()` yang membaca cache basi itu →
+                //    output tak pernah nyala. Switch/Lever benar karena memanggil
+                //    `setSignal`. Sekarang Sensor melakukan hal yang sama.
+                try {
+                  syncSensorBinding(threeRef.current.binding, _sen, _on);
+                } catch (e) {}
+                _sensorBerubah = true;
+              }
+              // DEBUG sementara (bab 305) — hapus setelah deteksi ACC
+              if (typeof window !== 'undefined') {
+                window.__sensorDbg = {
+                  on: _on, hits: _st.hits ? _st.hits.size : 0,
+                  jatuh: _jatuh.size, gerak: _senGerak.size,
+                  naf: _nUnanchor,
+                  sx: +_sen.position.x.toFixed(2), sy: +_sen.position.y.toFixed(2),
+                  anchored: _sen.userData.anchored, nocoll: _sen.userData.noCollision,
+                  av: !!_avBox, avy: _avBox ? +_avBox.min.y.toFixed(2) : null,
+                };
+              }
+            }
+            if (_sensorBerubah) {
+              try { threeRef.current.binding && threeRef.current.binding.refreshOutputs(); } catch (e) {}
+            }
+            // Claude r4 P0: kedalaman/alpha relatif KAMERA (bukan sumbu dunia)
+            try {
+              const _cam = threeRef.current.camera;
+              if (_cam) {
+                for (let _snV = 0; _snV < _blocks.length; _snV++) {
+                  const _sv = _blocks[_snV];
+                  if (!_sv || !_sv.userData || !_sv.userData.isSensor) continue;
+                  // bab 309: tebal rangka WAJIB tetap tipis di dunia walau
+                  // di-scale (gizmo/panel/marquee/pinch/undo). No-op murah bila
+                  // skala tidak berubah; mencakup SEMUA jalur pengubah skala.
+                  try {
+                    const _scaleBerubah = applySensorScaleCompensation(THREE, _sv);
+                    if (_scaleBerubah) {
+                      const _stScale = _sv.userData && _sv.userData.sensor;
+                      if (_stScale) {
+                        resetSensorTriggerState(_stScale.hits, _stScale);
+                        _stScale.prevInside = new Set();
+                      }
+                      try { setSensorState(THREE, _sv, false); } catch (e) {}
+                      try { syncSensorBinding(threeRef.current.binding, _sv, false); } catch (e) {}
+                    }
+                  } catch (e) {}
+                  // bab 313: tampilan Sensor wajib mengikuti transparencyPct
+                  // (0% kelihatan / 100% invisible) walau material/kaca dibangun ulang.
+                  try { syncSensorTransparency(_sv); } catch (e) {}
+                  // bab 316: outline Sensor berganti bentuk sendiri saat Sensor
+                  // berubah terlihat ↔ invisible (cangkang ↔ pita tepi kubus).
+                  try { syncSensorOutlineMode(_sv); } catch (e) {}
+                  updateSensorViewCues(THREE, _sv, _cam.position);
+                }
+              }
+            } catch (e) {}
+          }
+        }
         // ── NSI HATCH (2026-10-09, dikoreksi 2026-10-10): ANIMASI MENGANGKAT ──
         // Engsel di x = HATCH_HINGE_X (tepi KIRI = titik TERJAUH dari gagang).
         // Daun berputar pada sumbu Z → sisi KANAN (tempat gagang) TERANGKAT ke atas.
@@ -17041,6 +17283,9 @@ Now you can apply Displacement for detailed effect.`);
       m.userData.isBlock = true;
       m.userData.importedGlb = !!source.userData.importedGlb;
       m.userData.symmetryMirror = true; // flag: ini adalah auto-mirror
+      // bab 317: symmetry juga mirror dari source block, jadi pct + material
+      // harus ikut (termasuk Sensor invisible 100%).
+      carryBlockTransparency(source, m);
       return m;
     };
 
@@ -17154,6 +17399,16 @@ Now you can apply Displacement for detailed effect.`);
         // FIX FINAL: posisi = TEPAT di permukaan (offset setengah tebal TARGET, ikut
         // scale) + SNAP TANGENSIAL di GRID LOKAL block target (step = moveStuds/2).
         // → nempel rapi (flush) DAN tetap mengikuti step studs yang dipilih.
+        // ── bab 310: target Sensor didahulukan di SEMUA mode (Match Rotation
+        //    maupun tidak). AKAR "tenggelam 1 stud" (terukur di app nyata):
+        //    `n.multiplyScalar(_halfNew)` di bawah MEMUTASI n menjadi (0, 0,5, 0),
+        //    lalu n yang sudah bukan vektor satuan dipakai rumus Sensor → offset
+        //    dari pusat Sensor hanya 0,5 (harus 1,0) → pusat block tepat di
+        //    muka atas Sensor. JANGAN pernah memutasi n; pakai addScaledVector.
+        const _sensorTarget = isSensorHitObject(hit.object)
+          ? (hit.object.userData && hit.object.userData.isSensor
+            ? hit.object : hit.object.parent)
+          : null;
         if (placeMatchRotationRef.current) {
           // Sumbu lokal yang menghadap normal (dari face normal lokal ±1).
           const fn = hit.face.normal;
@@ -17161,7 +17416,20 @@ Now you can apply Displacement for detailed effect.`);
             ? 'x' : (Math.abs(fn.y) >= Math.abs(fn.z) ? 'y' : 'z');
           const _ts = hit.object.getWorldScale(new THREE.Vector3());
           const _half = 0.5 * Math.abs(_ts[ax] || 1);
-          const placePoint = hit.point.clone().add(n.multiplyScalar(_half));
+          // Sensor: menempel ke MUKA LUAR kubus + setengah block BARU (bab 310).
+          // Bukan Sensor: perilaku lama apa adanya (setengah tebal target).
+          const _sensorPos = _sensorTarget ? _sensorTarget.getWorldPosition(new THREE.Vector3()) : null;
+          const placePoint = _sensorTarget
+            ? (() => {
+              const p = calculateSensorFacePlacement(
+                hit.point, n, _halfNew,
+                _sensorPos,
+                _sensorTarget.getWorldScale(new THREE.Vector3()),
+                0,
+              );
+              return new THREE.Vector3(p.x, p.y, p.z);
+            })()
+            : hit.point.clone().addScaledVector(n, _half);
           // ── SNAP di GRID LOKAL block target (tangensial saja) ──
           if (_su > 0) {
             const _tq = hit.object.getWorldQuaternion(new THREE.Quaternion());
@@ -17186,7 +17454,26 @@ Now you can apply Displacement for detailed effect.`);
             posX = placePoint.x; posY = placePoint.y; posZ = placePoint.z;
           }
         } else {
-          const placePoint = hit.point.clone().add(n.multiplyScalar(_halfNew));
+          // ⚠️ bab 310: `n` SUDAH berada di ruang dunia (di-transform sekali di
+          // atas). Dulu di sini normal di-transform KEDUA kalinya → salah untuk
+          // Sensor yang dirotasi. Jangan diulang.
+          const placePoint = hit.point.clone().addScaledVector(n, _halfNew);   // addScaledVector: n TIDAK dimutasi
+          // Permukaan Sensor tidak boleh kehilangan offset normal saat snap.
+          // ⚠️ WAJIB untuk SEMUA muka (bukan hanya n.y > 0.6): ray miring sering
+          // mengenai panel kaca SAMPING dulu. Cabang muka-vertikal lama memakai
+          // snap grid Y absolut → block turun ~0,5 unit (= 1 stud) = "tenggelam".
+          if (_sensorTarget) {
+            // bab 307: menempel ke MUKA LUAR kubus Sensor (±0,5), bukan panel
+            // kaca (±0,483, bab 308 rangka 4%). Terukur: menempel kaca = block
+            // masuk 0,017 unit ke dalam rangka.
+            const placed = calculateSensorFacePlacement(
+              hit.point, n, _halfNew,
+              _sensorTarget.getWorldPosition(new THREE.Vector3()),
+              _sensorTarget.getWorldScale(new THREE.Vector3()),
+              _su,
+            );
+            posX = placed.x; posY = placed.y; posZ = placed.z;
+          } else {
           // ── FIX (2026-10-01, laporan user: "taruh di atas block → ada GAP 1 stud") ──
           // MASALAH: snap ABSOLUT (round(v)) menghancurkan posisi yang sudah BENAR.
           // Block A di lantai y=0.5 → atasnya 1.0. Klik muka atas → placePoint.y=1.5
@@ -17200,6 +17487,7 @@ Now you can apply Displacement for detailed effect.`);
           posX = (_skipSnapAxis && _axIdx === 0) ? placePoint.x : snapRel(placePoint.x, src.x);
           posY = (_skipSnapAxis && _axIdx === 1) ? placePoint.y : snapRel(placePoint.y, src.y);
           posZ = (_skipSnapAxis && _axIdx === 2) ? placePoint.z : snapRel(placePoint.z, src.z);
+          }
         }
       }
       return { posX, posY, posZ };
@@ -17717,6 +18005,9 @@ Now you can apply Displacement for detailed effect.`);
         }
 
         if (targetMesh) {
+          // Menghapus support fixed harus membangunkan sleeper unanchored di atasnya.
+          try { wakeBodiesAfterSupportRemoval(targetMesh, blockMeshes.filter(b => b !== targetMesh)); } catch (e) {}
+          removeBody(targetMesh);
           if (transformControls.object === targetMesh) transformControls.detach();
           if (highlightedBlock === targetMesh) highlightedBlock = null;
           // Remove from selection set
@@ -17854,6 +18145,11 @@ Now you can apply Displacement for detailed effect.`);
             } catch (e) {}
           }
           block.position.set(posX, posY, posZ);
+          // ── bab 305 FIX: posisi SPAWN dicatat. Dipakai Sensor Block untuk
+          //    membedakan "block DITARUH langsung di perut" (tidak menyalakan)
+          //    vs "block JATUH masuk dari luar" (menyalakan) — wajib stabil
+          //    walau FPS rendah dan block sudah masuk volume di frame pertama.
+          block.userData.spawnPos = { x: posX, y: posY, z: posZ };
           // ── FITUR (2026-10-04, permintaan user): block ditaruh dengan ROTASI
           // GHOST (dari keybind 'R' + Match Rotation) — supaya yang muncul =
           // PERSIS seperti preview ghost.
@@ -17949,6 +18245,15 @@ Now you can apply Displacement for detailed effect.`);
           if (blockDef.slug === NSI_LV_SLUG) {
             try { attachLeverParts(THREE, block, false); }
             catch (e) { console.warn('[lever] bagian gagal:', e && e.message); }
+          }
+          // ── NSI SENSOR BLOCK L3 #6 (bab 305) ──
+          // Default MERAH (off) + collision OFF (tembus) sesuai perintah
+          // pemilik; pemilik boleh menyalakan collision lewat panel Property.
+          if (blockDef.slug === NSI_SENSOR_SLUG) {
+            try {
+              attachSensorParts(THREE, block, false);
+              block.userData.noCollision = true;
+            } catch (e) { console.warn('[sensor] bagian gagal:', e && e.message); }
           }
           // SCALE BUG 2 FIX: tiling awal (basis UV dicatat; scale 1,1,1 =
           // uv 0..1 — pemanggilan ini menyiapkan basis supaya drag scale
@@ -18059,6 +18364,14 @@ Now you can apply Displacement for detailed effect.`);
           const applyPaint = (mesh) => {
             const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
             const slug = (mesh.userData && mesh.userData.blockSlug) || null;
+            // ── BAB 305 SENSOR BLOCK: warna = STATUS (merah off / hijau on),
+            //    BUKAN pilihan pemilik → cat DITOLAK dengan peringatan. ──
+            if (slug === NSI_SENSOR_SLUG || (mesh.userData && mesh.userData.sensor)) {
+              toast.warning('Sensor Block tidak bisa diwarnai', {
+                description: 'Warnanya mengikuti status: merah = mati (0), hijau = aktif (1).'
+              });
+              return;
+            }
             // BAB 301: bila slug HILANG (mis. hasil impor) tetapi identitas NSI
             // masih ada di userData, tetap pakai jalur ber-mask. Tanpa ini,
             // jalur generik m.color.set() akan mewarnai SELURUH badan.
@@ -18232,7 +18545,8 @@ Now you can apply Displacement for detailed effect.`);
             const _wantP = nsiWantParity(source, 'clone');
             if (_wantP === 1) {
               try {
-                const _axP = pickVisibleMirrorAxis(ghost, mirrorAxisFromQuat(ghost.quaternion));
+                const _axP = source.userData.mirrorAxis
+                  || pickVisibleMirrorAxis(ghost, mirrorAxisFromQuat(ghost.quaternion));
                 ghost.scale[_axP] = -Math.abs(ghost.scale[_axP]);
                 bakeMirrorIntoGeometry(ghost, _axP);
                 ghost.userData.mirrorAxis = _axP;
@@ -18240,6 +18554,8 @@ Now you can apply Displacement for detailed effect.`);
             }
             nsiMarkParity(ghost, _wantP, ghost.userData.mirrorAxis);
           }
+          // bab 317: transparansi sumber ikut ke ghost clone (klik Clone).
+          carryBlockTransparency(source, ghost);
           // ── FIX bab 162: ARAH HADAP ikut (mirror = KEBALIK). ──
           //    facing diturunkan dari QUATERNION FINAL (bukan disalin), supaya
           //    mirror otomatis berbalik arah & clone tetap sama.
@@ -18382,6 +18698,8 @@ Now you can apply Displacement for detailed effect.`);
             } catch (e) {}
           }
           nsiMarkParity(mirrorMesh, _wantP, mirrorMesh.userData.mirrorAxis);
+          // bab 317: transparansi sumber ikut ke ghost mirror (klik Mirror).
+          carryBlockTransparency(source, mirrorMesh);
           // ── FIX bab 162: ARAH HADAP ikut (mirror = KEBALIK). ──
           //    facing diturunkan dari QUATERNION FINAL (bukan disalin), supaya
           //    mirror otomatis berbalik arah & clone tetap sama.
@@ -18977,7 +19295,17 @@ Now you can apply Displacement for detailed effect.`);
       }
       return false;
     };
-    const _isScaleGhost = (block) => toolRef.current === 'scale' && _nsiOf(block);
+    // BAB 241.5: varian untuk SCALE — Sensor Block (NSI→SI) TIDAK dianggap
+    // "ghost"; NSI lain tetap terlarang.
+    const _nsiNonSiOf = (obj) => {
+      let o = obj;
+      while (o) {
+        if (o.userData && isNsiNonSi(o.userData.blockSlug)) return true;
+        o = o.parent;
+      }
+      return false;
+    };
+    const _isScaleGhost = (block) => toolRef.current === 'scale' && _nsiNonSiOf(block);
 
     const selectBlock = (block, additive) => {
       if (!block) return;
@@ -19191,7 +19519,7 @@ Now you can apply Displacement for detailed effect.`);
           // Terukur sebelum fix: drag marquee mengelilingi Rod di mode scale →
           // nSel=1, tcObj=True, tcMode=scale (NSI tetap bisa di-scale = JEBOL).
           const _cand = (_tMarq === 'scale')
-            ? threeRef.current.blocks.filter((b) => !_nsiOf(b))
+            ? threeRef.current.blocks.filter((b) => !_nsiNonSiOf(b))
             : threeRef.current.blocks;
           const hits = getBlocksInScreenRect(
             _cand, camera,
@@ -19207,7 +19535,7 @@ Now you can apply Displacement for detailed effect.`);
           // di atas, jadi tidak ikut terpilih = "hitbox hilang bagi scale").
           if (_tMarq === 'scale') {
             try {
-              const _nsiOnly = threeRef.current.blocks.filter((b) => _nsiOf(b));
+              const _nsiOnly = threeRef.current.blocks.filter((b) => _nsiNonSiOf(b));
               if (_nsiOnly.length) {
                 const _nh = getBlocksInScreenRect(
                   _nsiOnly, camera,
@@ -19428,7 +19756,7 @@ Now you can apply Displacement for detailed effect.`);
         // menyapu blok NSI saat tool = scale (hitbox NSI "hilang" bagi scale).
         const _tPinch = toolRef.current;
         const _candP = (_tPinch === 'scale')
-          ? threeRef.current.blocks.filter((b) => !_nsiOf(b))
+          ? threeRef.current.blocks.filter((b) => !_nsiNonSiOf(b))
           : threeRef.current.blocks;
         const hits = getBlocksInScreenRect(
           _candP, camera,
@@ -19806,7 +20134,11 @@ Now you can apply Displacement for detailed effect.`);
         // Phase 88 (2026-10-01): simpan warna PAINT (kalau block pernah dicat)
         // → restoreState bisa memasang kembali tekstur berwarna. Tanpa ini,
         // undo/redo mengembalikan block ke tekstur ASLI (warna paint hilang).
-        const paintColor = (colorMat && colorMat.userData && colorMat.userData.paintColor) || null;
+          const paintColor = (colorMat && colorMat.userData && colorMat.userData.paintColor) || null;
+          // bab 317: TRANSPARANSI IKUT SNAPSHOT. Tanpa ini undo/redo (yang membangun
+          // ulang SEMUA block dengan material baru) menghapus transparansi block
+          // apa pun — termasuk block yang tidak berhubungan dengan aksi yang di-undo.
+          const transparencyPct = blockTransparencyPct(b);
         return {
           px: worldPos.x, py: worldPos.y, pz: worldPos.z,
           rx: euler.x, ry: euler.y, rz: euler.z,
@@ -19816,6 +20148,7 @@ Now you can apply Displacement for detailed effect.`);
           blockSlug, // NEW (Bug 1)
           isGlow,    // NEW (Bug 1)
           paintColor, // NEW Phase 88 (warna bertekstur)
+          transparencyPct, // bab 317 (null = belum pernah diatur)
           // NSI DOOR: simpan sudut bukaan supaya undo/redo memulihkan status
           // pintu (terbuka/tertutup) — transform di atas sudah memuat posisi
           // terbuka, tapi `userData.door` wajib ikut supaya klik tetap bekerja.
@@ -19831,6 +20164,8 @@ Now you can apply Displacement for detailed effect.`);
           bsOn: (b.userData && b.userData.bs) ? !!b.userData.bs.on : null,
           // bab 295: LEVER — status tuas ikut snapshot.
           lvOn: (b.userData && b.userData.lv) ? !!b.userData.lv.on : null,
+          // bab 305: SENSOR BLOCK — status deteksi (merah/hijau) ikut snapshot.
+          sensorOn: (b.userData && b.userData.sensor) ? !!b.userData.sensor.on : null,
           // BAB 304: paritas cermin NSI ikut snapshot (undo/redo/load).
           mirrorParity: (b.userData && b.userData.mirrorParity === 1) ? 1 : 0,
           mirrorAxis: (b.userData && b.userData.mirrorAxis) || null,
@@ -19991,11 +20326,18 @@ Now you can apply Displacement for detailed effect.`);
           try { attachLeverParts(THREE, block, s.lvOn === true); }
           catch (e) { console.warn('[lever] restore bagian gagal:', e && e.message); }
         }
+        // bab 305: SENSOR BLOCK — bangun ulang rangka + panel kaca. Tanpa ini
+        // hasil undo/redo/load kehilangan panel kaca & status deteksi.
+        if (s.blockSlug === NSI_SENSOR_SLUG || s.sensorOn !== null && s.sensorOn !== undefined) {
+          try { attachSensorParts(THREE, block, s.sensorOn === true); }
+          catch (e) { console.warn('[sensor] restore bagian gagal:', e && e.message); }
+        }
         // ── BAB 304: PULIHKAN PARITAS CERMIN ────────────────────────────────
         // AKAR: attachSwitchParts/attachLeverParts/attachBigSwitchParts
         // MEMBANGUN ULANG geometri (paritas 0). Undo/redo/load blok hasil
         // cermin tanpa langkah ini akan kehilangan cerminnya.
-        if (s.blockSlug === 'switch' || s.blockSlug === 'lever' || s.blockSlug === 'big_switch') {
+        if (s.blockSlug === 'switch' || s.blockSlug === 'lever' || s.blockSlug === 'big_switch'
+            || s.blockSlug === NSI_SENSOR_SLUG) {
           if (s.mirrorParity === 1) {
             const _axR = s.mirrorAxis || mirrorAxisFromQuat(block.quaternion);
             try {
@@ -20071,6 +20413,11 @@ Now you can apply Displacement for detailed effect.`);
         // (mis. pipih 0.5,2,3) — tiling WAJIB dihitung ulang supaya
         // tekstur tidak melar setelah undo/redo. Absolut semua block.
         syncBlockTextureTiling(block);
+        // bab 317: pulihkan transparansi SETELAH semua bagian (rangka+kaca Sensor,
+        // cermin) dibangun ulang — data + tampilan dari satu helper.
+        if (s.transparencyPct !== null && s.transparencyPct !== undefined) {
+          applyBlockTransparency(block, s.transparencyPct);
+        }
         scene.add(block);
         threeRef.current.blocks.push(block);
       });
@@ -21505,23 +21852,21 @@ Now you can apply Displacement for detailed effect.`);
   const applyTransparency = (block, pct) => {
     if (!block) return;
     const p = Math.max(0, Math.min(100, Math.round(pct)));
-    block.userData.transparencyPct = p;
-    const opacity = 1 - (p / 100);
-    const mats = Array.isArray(block.material) ? block.material : [block.material];
-    mats.forEach((m) => {
-      if (!m) return;
-      if (p > 0) {
-        m.transparent = true;
-        m.opacity = opacity;
-        m.depthWrite = opacity > 0.5;   // hindari artefak saat sangat transparan
-      } else {
-        // 0% = kembali solid sepenuhnya (transparent dimatikan).
-        m.transparent = false;
-        m.opacity = 1;
-        m.depthWrite = true;
+    // bab 313 (aturan pemilik): Sensor Block HANYA mengenal 0% (kelihatan) dan
+    // 100% (invisible). Nilai lain tidak boleh mengubah apa pun pada Sensor.
+    if (block.userData && block.userData.isSensor) {
+      const diterapkan = setSensorTransparency(block, p);
+      if (!diterapkan) {
+        // ditolak = tidak ada perubahan → jangan catat ke riwayat undo
+        toast.info('Sensor Block hanya mengenal 0% (kelihatan) dan 100% (invisible) — nilai lain diabaikan.');
       }
-      m.needsUpdate = true;
-    });
+      setShowTransparencyModal(false);
+      if (diterapkan && threeRef.current && threeRef.current.recordHistory) threeRef.current.recordHistory();
+      return;
+    }
+    // bab 317: rumus block biasa tinggal SATU tempat (blockTransparency.js — dipakai
+    // juga oleh jalur penggandaan + undo/redo): data dan material ditulis bersama.
+    applyBlockTransparency(block, p);
     setShowTransparencyModal(false);
     if (threeRef.current && threeRef.current.recordHistory) threeRef.current.recordHistory();
   };
@@ -21534,6 +21879,7 @@ Now you can apply Displacement for detailed effect.`);
     try {
       const scene = threeRef.current && threeRef.current.scene;
       const tc = threeRef.current && threeRef.current.transformControls;
+      try { wakeBodiesAfterSupportRemoval(block, (threeRef.current.blocks || []).filter(b => b !== block)); } catch (e) {}
       if (tc && tc.object === block) tc.detach();
       if (threeRef.current.selectedBlocks) {
         threeRef.current.selectedBlocks.delete(block);
@@ -31045,6 +31391,7 @@ backdropFilter: 'none',boxShadow:'0 16px 48px rgba(0,0,0,0.5), 0 0 24px rgba(99,
       {showTransparencyModal && (
         <TransparencyModal
           value={(physicsTargetRef.current && physicsTargetRef.current.userData && physicsTargetRef.current.userData.transparencyPct) || 0}
+          isSensor={!!(physicsTargetRef.current && physicsTargetRef.current.userData && physicsTargetRef.current.userData.isSensor)}
           onConfirm={(pct) => applyTransparency(physicsTargetRef.current, pct)}
           onCancel={() => setShowTransparencyModal(false)}
         />
@@ -31290,11 +31637,22 @@ backdropFilter: 'none',boxShadow:'0 16px 48px rgba(0,0,0,0.5), 0 0 24px rgba(99,
                   } else {
                     // Paint-to-block mode: apply hex ke semua targetMeshes (clicked + selected)
                     if (colorPicker.targetMeshes) {
+                      let _hanyaSensor = false;
+                      let _adaLain = false;
                       colorPicker.targetMeshes.forEach(mesh => {
                         // BAB 301: jangan pernah menulis material.color langsung
                         // untuk NSI bercat terbatas — itu melewati allowlist
                         // partMask dan membuat SELURUH badan ikut berwarna.
                         const slug = mesh.userData && mesh.userData.blockSlug;
+                        // ── BAB 305 SENSOR BLOCK: warna = status, tidak bisa dicat ──
+                        if (slug === NSI_SENSOR_SLUG || (mesh.userData && mesh.userData.sensor)) {
+                          _hanyaSensor = true;
+                          toast.warning('Sensor Block tidak bisa diwarnai', {
+                            description: 'Warnanya mengikuti status: merah = mati (0), hijau = aktif (1).'
+                          });
+                          return;
+                        }
+                        _adaLain = true;
                         if (slug === NSI_SW_SLUG) {
                           try { paintSwitchLever(THREE, mesh, hex); } catch (e) {}
                           return;
@@ -31314,6 +31672,9 @@ backdropFilter: 'none',boxShadow:'0 16px 48px rgba(0,0,0,0.5), 0 0 24px rgba(99,
                           m.needsUpdate = true;
                         });
                       });
+                      // Semua target ternyata Sensor Block → jangan cat & jangan
+                      // tampilkan "berhasil diubah" (peringatan sudah muncul).
+                      if (_hanyaSensor && !_adaLain) { setColorPicker(null); return; }
                     }
                     // Sync currentColor supaya place tool pakai warna yang sama
                     setCurrentColor(hex);

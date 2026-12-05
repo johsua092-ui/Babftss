@@ -42,6 +42,9 @@ import { NSI_LB_SLUG, NSI_LB_SIZE, makeLightBulbGeometry } from './nsiLightBulb.
 import { NSI_BS_SLUG, NSI_BS_SIZE, makeBigSwitchGeometry } from './nsiBigSwitch.js';
 // ══ bab 295: Lever (NSI L3 #44) — geometri di modul sendiri ══
 import { NSI_LV_SLUG, NSI_LV_SIZE, makeLeverGeometry } from './nsiLever.js';
+// bab 305: Sensor Block (NSI L3 #6) — kubus rangka + panel transparan,
+// SI + mechanical INPUT. Geometri + state di nsiSensor.js.
+import { NSI_SENSOR_SLUG, NSI_SENSOR_SIZE, makeSensorGeometry } from './nsiSensor.js';
 
 // objek gabungan supaya blok desain di bawah tetap ringkas dibaca
 const PT_MESH = { verts: PT_MESH_VERTS, groups: PT_MESH_GROUPS };
@@ -650,6 +653,7 @@ export const NSI_SIZES = {
   [NSI_LB_SLUG]: NSI_LB_SIZE.slice(),       // bab 256: Light Bulb 0.6 x 0.9 x 0.6 studs (DB #41)
   [NSI_BS_SLUG]: NSI_BS_SIZE.slice(),       // bab 287: Big Switch 1.7 x 1.25 x 3 studs (DB #43)
   [NSI_LV_SLUG]: NSI_LV_SIZE.slice(),       // bab 295: Lever 3.3 x 3.3 x 0.8 studs (DB #44)
+  [NSI_SENSOR_SLUG]: NSI_SENSOR_SIZE.slice(), // bab 305: Sensor Block 2 x 2 x 2 studs (DB #6)
 };
 // 5 chest (ungu/cyan/merah/kuning/hijau) — ukuran IDENTIK (bentuk sama).
 NSI_CHEST_SLUGS.forEach((s) => { NSI_SIZES[s] = [2.25, 1.75, 2.25]; });
@@ -676,9 +680,23 @@ export function getNsiSize(slug) {
 // sejak bab 205/206/208 tapi TIDAK PERNAH didaftarkan di sini → isNsi() false →
 // guard "NSI tidak bisa di-scale" MELESETKAN mereka (gizmo scale terpasang,
 // tanpa toast) — ditemukan audit_nsi.py (scale_ditolak FAIL torch/lamp/candle).
-export const NSI_SLUGS = [NSI_WEDGE_SLUG, NSI_RAMP_SLUG, NSI_TRUSS_SLUG, NSI_SEAT_SLUG, NSI_STEP_SLUG, NSI_MAST_SLUG, NSI_HELM_SLUG, NSI_WINDOW_SLUG, NSI_DOOR_SLUG, NSI_HATCH_SLUG, ...NSI_CHEST_SLUGS, NSI_ST_SLUG, NSI_MT_SLUG, NSI_BT_SLUG, NSI_PT_SLUG, ...NSI_TR_SLUGS, NSI_TC_SLUG, NSI_LP_SLUG, NSI_CD_SLUG, ...NSI_ROD_SLUGS, NSI_IB_SLUG, NSI_CH_SLUG, NSI_TH_SLUG, NSI_FL_SLUG, NSI_STAR_SLUG, NSI_SIGN_SLUG, NSI_BREAD_SLUG, NSI_CAKE_SLUG, NSI_PK_SLUG, NSI_PL1_SLUG, NSI_PL2_SLUG, NSI_PL3_SLUG, NSI_PL4_SLUG, NSI_LDR_SLUG, NSI_SW_SLUG, NSI_LB_SLUG, NSI_BS_SLUG, NSI_LV_SLUG];
+export const NSI_SLUGS = [NSI_WEDGE_SLUG, NSI_RAMP_SLUG, NSI_TRUSS_SLUG, NSI_SEAT_SLUG, NSI_STEP_SLUG, NSI_MAST_SLUG, NSI_HELM_SLUG, NSI_WINDOW_SLUG, NSI_DOOR_SLUG, NSI_HATCH_SLUG, ...NSI_CHEST_SLUGS, NSI_ST_SLUG, NSI_MT_SLUG, NSI_BT_SLUG, NSI_PT_SLUG, ...NSI_TR_SLUGS, NSI_TC_SLUG, NSI_LP_SLUG, NSI_CD_SLUG, ...NSI_ROD_SLUGS, NSI_IB_SLUG, NSI_CH_SLUG, NSI_TH_SLUG, NSI_FL_SLUG, NSI_STAR_SLUG, NSI_SIGN_SLUG, NSI_BREAD_SLUG, NSI_CAKE_SLUG, NSI_PK_SLUG, NSI_PL1_SLUG, NSI_PL2_SLUG, NSI_PL3_SLUG, NSI_PL4_SLUG, NSI_LDR_SLUG, NSI_SW_SLUG, NSI_LB_SLUG, NSI_BS_SLUG, NSI_LV_SLUG, NSI_SENSOR_SLUG];
 export function isNsi(slug) {
   return NSI_SLUGS.indexOf(slug) >= 0;
+}
+
+// ══ BAB 241.5 KONTRAK_PERMANEN + Database anggota NSI level 3 ══════════════
+// "NSI BERUBAH JADI SI (Scalable Item)" — HANYA blok yang DITUNJUK langsung
+// pemilik yang boleh di-scale; yang tidak ditunjuk DILARANG bocor ikut-ikutan.
+// Database #6 Sensor Block: "[termasuk NSI yang berubah jadi SI (bisa di scale)]"
+// ukuran 2×2×2 studs (= 1×1×1 blok). Balloon Block (#23) menyusul bila ditunjuk.
+export const NSI_SI_SLUGS = ['sensor_block'];
+export function isNsiSi(slug) {
+  return NSI_SI_SLUGS.indexOf(slug) >= 0;
+}
+/** NSI yang TETAP dilarang di-scale (bukan anggota SI). */
+export function isNsiNonSi(slug) {
+  return isNsi(slug) && !isNsiSi(slug);
 }
 
 /**
@@ -6300,6 +6318,10 @@ function _makeNsiGeometryRaw(THREE, slug) {
   if (slug === NSI_BS_SLUG) return makeBigSwitchGeometry(THREE, 'off');
   // bab 295: Lever (NSI L3 #44) — bodi hitam + tuas krem; default MATI (merah)
   if (slug === NSI_LV_SLUG) return makeLeverGeometry(THREE, 'off');
+  // bab 305: Sensor Block (NSI L3 #6) — kubus rangka + panel transparan.
+  // Geometri gabungan dipakai ikon/pratinjau; blok runtime memakai rangka
+  // + panel sebagai ANAK (lihat attachSensorParts).
+  if (slug === NSI_SENSOR_SLUG) return makeSensorGeometry(THREE);
   if (NSI_CHEST_SLUGS.indexOf(slug) >= 0) return makeChestGeometry(THREE, slug);
   if (NSI_ROD_SLUGS.indexOf(slug) >= 0) return makeRodGeometry(THREE);
   return null;

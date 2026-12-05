@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>ICON SENSOR BLOCK</title>
+<style>html,body{margin:0;background:transparent}canvas{display:block}</style></head>
+<body>
+<script type="module">
+// bab 305 — ikon Sensor Block (NSI L3 #6), sesuai foto pemilik:
+// kubus kaca merah (status OFF) dengan rangka tebal + diagonal per sisi.
+// Orthographic, yaw 35°, pitch 18°, sisi terpanjang 232/256 (pola bab 296).
+import * as THREE from '/node_modules/three/build/three.module.js';
+import { makeSensorFrameGeometry, makeSensorGlassGeometry, updateSensorViewCues } from '/src/utils/nsiSensor.js?v=ikon305j';
+
+const SZ = 1024, TARGET = 232 / 256;
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+renderer.setSize(SZ, SZ);
+renderer.setClearColor(0x000000, 0);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const frame = new THREE.Mesh(
+  makeSensorFrameGeometry(THREE),
+  new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })
+);
+const glassMat = new THREE.MeshBasicMaterial({
+  vertexColors: true, transparent: true, opacity: 1,
+  depthWrite: false, side: THREE.DoubleSide
+});
+const glassGeo = makeSensorGlassGeometry(THREE);
+const glass = new THREE.Mesh(glassGeo, glassMat);
+glass.renderOrder = 2;
+scene.add(frame, glass);
+frame.updateMatrixWorld(true); glass.updateMatrixWorld(true);
+
+const bb = new THREE.Box3().setFromObject(frame);
+const c = bb.getCenter(new THREE.Vector3());
+
+const yaw = 35 * Math.PI / 180, pitch = 18 * Math.PI / 180;
+const dir = new THREE.Vector3(
+  Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)
+).normalize();
+const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 100);
+cam.position.copy(c).addScaledVector(dir, 20);
+cam.up.set(0, 1, 0);
+cam.lookAt(c);
+cam.updateMatrixWorld(true);
+updateSensorViewCues(THREE, frame, cam.position);
+updateSensorViewCues(THREE, glass, cam.position);
+const glassColor = glass.geometry.getAttribute('color');
+for (let i = 0; i < glassColor.count; i++) glassColor.setW(i, glassColor.getW(i) * 0.55);
+glassColor.needsUpdate = true;
+
+const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
+const pos = frame.geometry.getAttribute('position');
+let minR = 1e9, maxR = -1e9, minU = 1e9, maxU = -1e9;
+const v = new THREE.Vector3();
+for (let i = 0; i < pos.count; i++) {
+  v.fromBufferAttribute(pos, i).sub(cam.position);
+  const r = v.dot(right), u = v.dot(up);
+  if (r < minR) minR = r; if (r > maxR) maxR = r;
+  if (u < minU) minU = u; if (u > maxU) maxU = u;
+}
+const span = Math.max(maxR - minR, maxU - minU) / TARGET;
+const cx = (minR + maxR) / 2, cy = (minU + maxU) / 2;
+cam.left = cx - span / 2; cam.right = cx + span / 2;
+cam.top = cy + span / 2; cam.bottom = cy - span / 2;
+cam.updateProjectionMatrix();
+
+function attempt(n) {
+  renderer.render(scene, cam);
+  if (n >= 6) {
+    window.__ICON_DATA = renderer.domElement.toDataURL('image/png');
+    window.__ICON_INFO = {
+      bbox: bb.getSize(new THREE.Vector3()).toArray().map(x => +x.toFixed(4)),
+      tris: renderer.info.render.triangles, span: +span.toFixed(4), yaw: 35, pitch: 18,
+    };
+    window.__ICON_READY = true;
+    return;
+  }
+  setTimeout(() => attempt(n + 1), 300);
+}
+attempt(0);
+</script></body></html>
