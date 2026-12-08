@@ -38,6 +38,7 @@ import { makeSixArrows, hideTranslateHelperLines, hideHelperLinesInvisible, enab
 import { restyleRotateGizmo } from '../utils/gizmoRotateRings.js';
 import { restyleScaleGizmoBalls, setScaleWorldAlign, getScaleWorldAlign } from '../utils/gizmoScaleBalls.js';
 import { getBlocksInScreenRect, MARQUEE_COLOR_BY_TOOL, evaluatePinchSelectBox, getSelectionPivot } from '../utils/marqueeSelect.js';
+import { applySelectAll } from '../utils/selectAllWorld.js';
 import { applyMirrorGlass, applyMirrorGlassAxis, mirrorQuaternionX, mirrorQuaternionAxis, bakeMirrorIntoGeometry, pickVisibleMirrorAxis, setMirrorBakeHook } from '../utils/mirrorGhost.js';
 import {
   attachDeleteWireframe, attachPaintedFrame, detachDeleteWireframe,
@@ -202,7 +203,7 @@ const GRID_SIZE = 250; // grid = GRID_SIZE * 2 = 500 unit → 500x500 cell (Task
 // ── FIX AH (bab 74): aksen warna per tool (satu sumber kebenaran) ──
 // Scale = amber; Move = biru tua; Clone = biru langit; Mirror = ungu.
 const TOOL_ACCENT = {
-  scale: '#f59e0b',
+  scale: '#EFBF04',  // sama dengan Select Box milik Scale (#EFBF04)
   move: '#0044E0',
   clone: '#0096FF',
   mirror: '#9D00FF',
@@ -218,6 +219,7 @@ const TOOL_HEADER = {
   clone: 'Move/Clone/Mirror Options',
   mirror: 'Move/Clone/Mirror Options',
   rotate: 'Rotate Options',
+  delete: 'Delete Options',
 };
 // Preset tabel modal "+" per tool. Rotate = DERAJAT (permintaan user).
 const ROTATE_PRESETS = [
@@ -17045,6 +17047,23 @@ Now you can apply Displacement for detailed effect.`);
         getBlocks: () => threeRef.current.blocks || [],
         toast,
       });
+      try {
+        threeRef.current.binding.registerOutputDriver('door', (block) => {
+          const _dd = block.userData.door || (block.userData.door = { angle: 0, target: 0 });
+          const _openNow = Math.abs(_dd.target) > 1e-6;
+          _dd.target = _openNow ? 0 : DOOR_OPEN_ANGLE;
+        });
+        threeRef.current.binding.registerOutputDriver('hatch', (block) => {
+          const _hd = block.userData.hatch || (block.userData.hatch = { angle: 0, target: 0 });
+          const _openNow = Math.abs(_hd.target) > 1e-6;
+          _hd.target = _openNow ? 0 : HATCH_OPEN_ANGLE;
+        });
+        threeRef.current.binding.registerOutputDriver('locked_door', (block) => {
+          const _ld = block.userData.ld || (block.userData.ld = { angle: 0, target: 0 });
+          const _openNow = Math.abs(_ld.target) > 1e-6;
+          _ld.target = _openNow ? 0 : LDR_OPEN_ANGLE;
+        });
+      } catch (e) { console.warn('registerOutputDriver gagal:', e); }
     } catch (e) { console.warn('binding system gagal init:', e); }
     // ══ bab 205: POOL CAHAYA TORCH — dibuat SEKALI, jumlah TETAP ══
     // ⚠️ Claude putaran 1 (WAJIB): menambah/mengurangi PointLight mengubah
@@ -17785,20 +17804,18 @@ Now you can apply Displacement for detailed effect.`);
       // klik sembarang di area door apapun yang penting dalam lingkup area door
       // tersebut harusnya bisa langsung kebuka"*.
       //
-      // ⚠️ BUG TERUKUR (2026-10-09, laporan user "gabisa saya klik... gak mau
-      //    kebuka"): semula handler ini hanya jalan saat `currentTool === null`.
-      //    TAPI setelah user MENARUH pintu dgn tool Place, `tool` TETAP 'place'
-      //    (tidak auto-reset) → klik berikutnya menaruh block baru, pintu TIDAK
-      //    pernah kebuka. FIX: izinkan juga saat tool 'place' — klik pada BADAN
-      //    PINTU selalu berarti "buka/tutup", bukan menaruh block (pintu hanya
-      //    tebal 0.5 studs, menaruh block di situ memang tidak masuk akal).
-      //    Tool lain (delete/paint/property/move/rotate/scale/clone/mirror/
-      //    shape/object/decal) TIDAK terpengaruh → perilaku lama utuh.
+      // ATURAN UNIVERSAL NSI INTERAKTIF: klik buka/tutup (pintu, palka,
+      // peti, saklar, tuas, sign, dll) HANYA berjalan saat TIDAK ada tool
+      // aktif (currentTool === null). Saat mode build / pakai tools (termasuk
+      // 'place'), klik selalu berarti build — tidak boleh membuka/tutup NSI.
+      // Berlaku untuk semua NSI interaktif sekarang dan yang akan ditambahkan
+      // ke depan (flag isDoor/isHatch/isSwitch/isLever/is*Treasure/isPumpkin/
+      // isSign/isLockedDoor/isBigSwitch di line ~17808).
       // bab 222 (Claude P0-1): modal Sign terbuka / baru ditutup → jangan
       // jalankan tool apa pun (anti klik tembus modal → place/delete).
       if (signEditRef.current) return;
       if (performance.now() - signClosedAtRef.current < 200) return;
-      const _doorToolOk = (currentTool === null || currentTool === 'place');
+      const _doorToolOk = (currentTool === null);
       if (_doorToolOk) {
         const _doorHits = raycaster.intersectObjects(threeRef.current.blocks, true);
         if (_doorHits.length > 0) {
@@ -17951,7 +17968,10 @@ Now you can apply Displacement for detailed effect.`);
           while (_bb && !(_bb.userData && _bb.userData.isBlock) && _bb.parent) _bb = _bb.parent;
           // MULTI-SELECT (perintah pemilik 2026-11-29): SHIFT ditahan →
           // beberapa INPUT/OUTPUT bisa dipilih lalu disambung sekaligus.
-          if (_bb && threeRef.current.binding) threeRef.current.binding.click(_bb, { shift: !!e.shiftKey });
+          if (_bb && threeRef.current.binding) {
+            threeRef.current.binding.click(_bb, { shift: !!e.shiftKey });
+            try { recordHistory(); } catch (e) {}
+          }
         }
         return;
       }
@@ -19180,6 +19200,28 @@ Now you can apply Displacement for detailed effect.`);
       setPhysicsTarget(null);   // panel Property hilang saat tidak ada terpilih
     };
 
+    // ── SELECT ALL — khusus Property Tool (permintaan user) ─────────────────
+    // "Semuanya tanpa terkecuali" di dunia aktif: semua entri
+    // `threeRef.current.blocks` dengan `isBlock === true`, tanpa menerapkan
+    // filter Select Box (NSI/non-SI, area tim, atau guard scale ghost).
+    // Tidak menyentuh marquee/select-box biasa, tidak mengubah tool lain.
+    const selectAllWorldBlocks = () => {
+      const s = threeRef.current;
+      if (!s || !s.blocks) return;
+      clearSelection();
+      // Logika pemilihan ada di src/utils/selectAllWorld.js (diuji tanpa browser
+      // oleh test_selectAll_world.mjs). Di sini hanya efek samping scene/React.
+      const { last, count } = applySelectAll({
+        blocks: s.blocks,
+        selectedBlocks: s.selectedBlocks,
+        highlight: highlightSelected,   // outline tipis + emissive (terpusat)
+      });
+      setSelectedCount(count);
+      if (last) s.lastSelectedBlock = last;   // sabuk: highlightSelected biasanya sudah set
+      if (last && s.setPhysicsTargetFn) s.setPhysicsTargetFn(last);
+    };
+    threeRef.current.selectAllWorldBlocks = selectAllWorldBlocks;
+
     // ══════════════════════════════════════════════════════════════════════
     // FIX A (2026-09-20, tier-hard): PENYAPU JEJAK OUTLINE (reconcile).
     // ══════════════════════════════════════════════════════════════════════
@@ -20089,7 +20131,7 @@ Now you can apply Displacement for detailed effect.`);
       const worldPos = new THREE.Vector3();
       const worldQuat = new THREE.Quaternion();
       const worldScale = new THREE.Vector3();
-      return threeRef.current.blocks.map(b => {
+      const snap = threeRef.current.blocks.map(b => {
         b.getWorldPosition(worldPos);
         b.getWorldQuaternion(worldQuat);
         b.getWorldScale(worldScale);
@@ -20184,6 +20226,18 @@ Now you can apply Displacement for detailed effect.`);
           signText: (b.userData && b.userData.sign) ? b.userData.sign.text : null,
         };
       });
+      // ── bab 321 (laporan atasan 2026-12-07): KONEKSI BINDING IKUT SNAPSHOT ──
+      // Undo/redo WAJIB universal: kabel koneksi + status sinyal harus kembali
+      // tepat seperti semula. Disimpan sebagai properti array (bukan elemen
+      // blok) supaya tidak mengotori format snapshot blok. Format generik
+      // (indeks blok + signal) → otomatis berlaku untuk sistem koneksi apa pun
+      // di masa depan (input/output baru, daya gerak, terbang, dll).
+      try {
+        snap.bindings = threeRef.current.binding
+          ? threeRef.current.binding.serializeConnections()
+          : [];
+      } catch (e) { snap.bindings = []; }
+      return snap;
     };
 
     // Restore scene dari snapshot — hapus semua blok, recreate dari snapshot.
@@ -20422,6 +20476,15 @@ Now you can apply Displacement for detailed effect.`);
         threeRef.current.blocks.push(block);
       });
       setBlockCount(threeRef.current.blocks.length);
+      // ── bab 321: PULIHKAN KONEKSI BINDING SETELAH BLOK DIBUAT ULANG ──
+      // uuid blok berubah saat recreate → sistem binding mencocokkan lewat
+      // INDEKS array (stabil), lalu pasang ulang kabel + status sinyal.
+      try {
+        if (threeRef.current.binding) {
+          threeRef.current.binding.restoreConnections(snap.bindings || []);
+          threeRef.current.binding.reconcileBlocks();  // buang border hantu hasil dispose
+        }
+      } catch (e) { console.warn('[binding] restore koneksi gagal:', e && e.message); }
       // SISTEM METADATA INTERNAL: refresh semua meta setelah restore (undo/redo).
       try { refreshAllMeta(THREE, threeRef.current.blocks); } catch (e) {}
     };
@@ -22272,78 +22335,17 @@ Now you can apply Displacement for detailed effect.`);
               }}
               onMouseEnter={(e) => {
                 e.currentTarget.style.backgroundColor = 'rgba(16, 185, 129, 0.25)';
-                e.currentTarget.style.transform = 'scale(1.05)';
-                e.currentTarget.style.boxShadow = '0 0 12px rgba(16, 185, 129, 0.4)';
+                e.currentTarget.style.borderColor = '#10b981';
+                e.currentTarget.style.color = '#34d399';
               }}
               onMouseLeave={(e) => {
                 e.currentTarget.style.backgroundColor = 'rgba(16, 185, 129, 0.12)';
-                e.currentTarget.style.transform = 'scale(1)';
-                e.currentTarget.style.boxShadow = 'none';
+                e.currentTarget.style.borderColor = '#10b981';
+                e.currentTarget.style.color = '#34d399';
               }}
             >
               <BuildAreaIcon size={20} />
               Build Area
-            </button>
-            {/* Reset Camera Button — permanent, always visible */}
-            <button
-              onClick={handleResetCamera}
-              title="Reset kamera ke posisi awal"
-              style={{
-                display: 'flex', alignItems: 'center', gap: 6,
-                padding: '6px 12px', borderRadius: 8,
-                border: '1px solid #06b6d4',
-                backgroundColor: 'rgba(6, 182, 212, 0.12)',
-                color: '#22d3ee',
-                fontSize: 12, fontWeight: 600, cursor: 'pointer',
-                transition: 'all 0.15s ease',
-                fontFamily: 'Inter, sans-serif',
-                marginLeft: 8,
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.backgroundColor = 'rgba(6, 182, 212, 0.25)';
-                e.currentTarget.style.transform = 'scale(1.05)';
-                e.currentTarget.style.boxShadow = '0 0 12px rgba(6, 182, 212, 0.4)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'rgba(6, 182, 212, 0.12)';
-                e.currentTarget.style.transform = 'scale(1)';
-                e.currentTarget.style.boxShadow = 'none';
-              }}
-            >
-              <RotateCcw size={14} />
-              Reset Camera
-            </button>
-            {/* Clear All Button — permanent, always visible
-                marginLeft: 8 WAJIB ada — sama seperti Build Area & Reset Camera,
-                supaya gap antar 3 tombol header seragam 18px (gap parent 10 + margin 8).
-                Jangan dihapus lagi (dulu gap Reset Camera→Clear All cuma 10px, beda). */}
-            <button
-              onClick={() => setShowClearAllConfirm(true)}
-              title="Hapus semua block (Clear All)"
-              style={{
-                display: 'flex', alignItems: 'center', gap: 6,
-                padding: '6px 12px', borderRadius: 8,
-                border: '1px solid #ef4444',
-                backgroundColor: 'rgba(239, 68, 68, 0.12)',
-                color: '#f87171',
-                fontSize: 12, fontWeight: 600, cursor: 'pointer',
-                transition: 'all 0.15s ease',
-                fontFamily: 'Inter, sans-serif',
-                marginLeft: 8,
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.backgroundColor = 'rgba(239, 68, 68, 0.25)';
-                e.currentTarget.style.transform = 'scale(1.05)';
-                e.currentTarget.style.boxShadow = '0 0 12px rgba(239, 68, 68, 0.4)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'rgba(239, 68, 68, 0.12)';
-                e.currentTarget.style.transform = 'scale(1)';
-                e.currentTarget.style.boxShadow = 'none';
-              }}
-            >
-              <Trash2 size={14} />
-              Clear All
             </button>
             {/* Tombol Pengaturan Simulator — Sleek Cyber-Violet Linear Design */}
             <button
@@ -22782,15 +22784,15 @@ Now you can apply Displacement for detailed effect.`);
             <button
               onClick={() => toggleTool('scale')}
               title="Scale (S)"
-              /* WARNA INDIKATOR (permintaan pemilik 2026-11-29): Scale = ORANYE
-                 (#f97316). Sebelumnya #8b5cf6 (violet) — bertabrakan dengan
-                 keluarga ungu Binding/Mirror. Teks gelap agar kontras. */
-              style={{
-                display: 'flex', alignItems: 'center', gap: 8,
-                padding: '8px 14px', borderRadius: 10,
-                border: `1px solid ${tool === 'scale' ? '#f97316' : 'rgba(148,163,184,0.12)'}`,
-                backgroundColor: tool === 'scale' ? '#f97316' : 'transparent',
-                color: tool === 'scale' ? '#0e1420' : '#e2e8f0',
+                /* WARNA INDIKATOR (permintaan pemilik 2026-12-08): Scale = HIJAU
+                   (#12B34A, sama dengan Select Box di Property). Teks gelap agar
+                   kontras. */
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 8,
+                  padding: '8px 14px', borderRadius: 10,
+                  border: `1px solid ${tool === 'scale' ? '#EFBF04' : 'rgba(148,163,184,0.12)'}`,
+                  backgroundColor: tool === 'scale' ? '#EFBF04' : 'transparent',
+                  color: tool === 'scale' ? '#0e1420' : '#e2e8f0',
                 fontSize: 13, fontWeight: 500, cursor: 'pointer',
                 transition: 'all 0.15s ease',
                 fontFamily: 'Inter, sans-serif',
@@ -26070,7 +26072,109 @@ Now you can apply Displacement for detailed effect.`);
               tidak — hierarki via state, bukan dekorasi.
             • Hover feedback (pola onMouseEnter/Leave spt swatch Colors).
             ATURAN MUTLAK: default TERCENTANG setiap user masuk web. */}
-        {(tool === 'move' || tool === 'rotate' || tool === 'scale' || tool === 'clone' || tool === 'mirror' || tool === 'property') && (
+        {tool === 'delete' && (
+          <div style={{
+            position: 'absolute', top: 80, right: 16,
+            display: 'flex', flexDirection: 'column', gap: 6,
+            backgroundColor: 'rgba(14, 20, 32, 0.92)',
+            border: '1px solid #334155', borderRadius: 14,
+            padding: 12, minWidth: 208, maxWidth: 208,
+            zIndex: 5, boxShadow: '0 8px 32px rgba(0,0,0,0.35)',
+          }}>
+            <div style={{
+              fontSize: 10, fontWeight: 700, color: '#94a3b8',
+              textTransform: 'uppercase', letterSpacing: '1px',
+              marginBottom: 4, fontFamily: 'Orbitron, sans-serif',
+            }}>Delete Options</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+              <button
+                onClick={() => setShowClearAllConfirm(true)}
+                title="Hapus semua block (Clear All)"
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 8,
+                  padding: '8px 10px', borderRadius: 8,
+                  border: '1px solid #ef4444',
+                  backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                  color: '#f87171', fontSize: 12, fontWeight: 600, cursor: 'pointer',
+                  fontFamily: 'Inter, sans-serif', width: '100%', textAlign: 'left',
+                  transition: 'all 0.15s ease',
+                }}
+                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(239, 68, 68, 0.25)'; e.currentTarget.style.color = '#ffffff'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'rgba(239, 68, 68, 0.12)'; e.currentTarget.style.color = '#f87171'; }}
+              >
+                <Trash2 size={14} />
+                <span>Clear All</span>
+              </button>
+              <div style={{ fontFamily: 'Inter, sans-serif', fontSize: 10, lineHeight: 1.4, color: '#94a3b8', paddingLeft: 2 }}>
+                Hapus seluruh block di dunia aktif (tidak bisa dibatalkan).
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+              <button
+                onClick={handleResetCamera}
+                title="Reset kamera ke posisi awal"
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 8,
+                  padding: '8px 10px', borderRadius: 8,
+                  border: '1px solid #06b6d4',
+                  backgroundColor: 'rgba(6, 182, 212, 0.12)',
+                  color: '#22d3ee', fontSize: 12, fontWeight: 600, cursor: 'pointer',
+                  fontFamily: 'Inter, sans-serif', width: '100%', textAlign: 'left',
+                  transition: 'all 0.15s ease',
+                }}
+                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(6, 182, 212, 0.25)'; e.currentTarget.style.color = '#ffffff'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'rgba(6, 182, 212, 0.12)'; e.currentTarget.style.color = '#22d3ee'; }}
+              >
+                <RotateCcw size={14} />
+                <span>Reset Camera</span>
+              </button>
+              <div style={{ fontFamily: 'Inter, sans-serif', fontSize: 10, lineHeight: 1.4, color: '#94a3b8', paddingLeft: 2 }}>
+                Kembalikan kamera ke posisi awal tanpa mengubah block.
+              </div>
+            </div>
+          </div>
+        )}
+        {tool === 'property' && (
+          <div style={{
+            position: 'absolute', top: 80, right: 16,
+            backgroundColor: 'rgba(14, 20, 32, 0.92)',
+            border: '1px solid #334155', borderRadius: 14,
+            padding: 12, minWidth: 208, maxWidth: 208,
+            zIndex: 5, boxShadow: '0 8px 32px rgba(0,0,0,0.35)',
+            backdropFilter: 'none',
+          }}>
+            {/* ══ PHYSICS (fitur baru 2026-09-20): seksi "Anchor" untuk tool
+                  property — SEKSI EMBEDDED di dalam panel ini (aturan #74:
+                  satu wilayah, satu background; JANGAN position:absolute
+                  sendiri di dalam panel yang sudah absolute). ══ */}
+            {/* FIX P (bab 63): panel Property SELALU tampil saat tool property —
+                kalau belum ada block terpilih, PhysicsAnchorPanel hanya
+                menampilkan Select Box (1 tombol). */}
+            <PhysicsAnchorPanel
+              targets={threeRef.current
+                ? Array.from(threeRef.current.selectedBlocks || []).filter(
+                    (b) => b && b.userData && b.userData.isBlock === true
+                  )
+                : []}
+              onChange={setPhysicsOption}
+              onMultiChange={(kind, value) => {
+                const s = threeRef.current;
+                if (!s || !s.selectedBlocks) return;
+                s.selectedBlocks.forEach((b) => setPhysicsOption(kind, b, value));
+              }}
+              onOpenTransparency={openTransparencyModal}
+              selectBox={selectBoxEnabled}
+              onToggleSelectBox={() => setSelectBoxEnabled(v => !v)}
+              onSelectAll={() => {
+                // Khusus Property Tool: pilih SEMUA block di dunia aktif.
+                if (threeRef.current.selectAllWorldBlocks) {
+                  threeRef.current.selectAllWorldBlocks();
+                }
+              }}
+            />
+          </div>
+        )}
+        {(tool === 'move' || tool === 'rotate' || tool === 'scale' || tool === 'clone' || tool === 'mirror') && (
           /* ── FIX AA (bab 68): TOMBOL + & GEAR DI LUAR KOTAK PANEL ──
              Permintaan user: tombol harus BENAR-BENAR keluar dari kotak
              "Scale Options" (yang punya background/border/header), diletakkan
@@ -26224,23 +26328,6 @@ Now you can apply Displacement for detailed effect.`);
               />
             )}
 
-            {/* ══ PHYSICS (fitur baru 2026-09-20): seksi "Anchor" untuk tool
-                  property — SEKSI EMBEDDED di dalam panel ini (aturan #74:
-                  satu wilayah, satu background; JANGAN position:absolute
-                  sendiri di dalam panel yang sudah absolute). ══ */}
-            {/* FIX P (bab 63): panel Property SELALU tampil saat tool property —
-                kalau belum ada block terpilih, PhysicsAnchorPanel hanya
-                menampilkan Select Box (1 tombol). */}
-            {tool === 'property' && (
-              <PhysicsAnchorPanel
-                target={physicsTarget}
-                onChange={setPhysicsOption}
-                onOpenTransparency={openTransparencyModal}
-                selectBox={selectBoxEnabled}
-                onToggleSelectBox={() => setSelectBoxEnabled(v => !v)}
-              />
-            )}
-
             {/* Divider halus — pemisah seksi info vs opsi (masih 1 wilayah).
                 Phase 72 v3 (2026-09-15): divider WAJIB ikut syarat seksi di
                 ATASNYA. Sebelumnya dirender TANPA syarat → di tool move/
@@ -26256,13 +26343,11 @@ Now you can apply Displacement for detailed effect.`);
               }} />
             )}
 
-            {/* ── Baris opsi KELUARGA-5 (Arrow Match Rotation + Select Box) ──
-                  ATURAN: opsi ini HANYA untuk anggota keluarga-5
-                  (move/rotate/scale/clone/mirror). Tool 'property' BUKAN
-                  anggota keluarga-5 → TIDAK boleh melihat opsi ini (hanya
-                  Anchor). Sebelumnya 'property' ikut ditambahkan ke kondisi
-                  panel sehingga seluruh isi keluarga-5 bocor ke panelnya. */}
-            {(tool === 'move' || tool === 'rotate' || tool === 'scale' || tool === 'clone' || tool === 'mirror') && (<>
+            {/* ── PANEL DELETE: Clear All + Reset Camera ──
+                  Muncul HANYA saat tool Delete aktif (pindah dari header atas
+                  ke panel kanan). 2 tombol: Clear All, lalu Reset Camera di
+                  bawahnya. ── */}
+
             {/* ── Baris opsi (pola reusable — opsi baru tinggal copy pola ini) ── */}
             <div
               onClick={() => setArrowMatchRotation(v => !v)}
@@ -26370,7 +26455,6 @@ Now you can apply Displacement for detailed effect.`);
               <div>{arrowMatchRotation ? 'Gizmo mengikuti rotasi block' : 'Gizmo selalu tegak lurus dunia'}</div>
               {selectBoxEnabled && <div>Select Box aktif: drag kiri = kotak pilih</div>}
             </div>
-            </>)}
             </div>
           </div>
         )}
@@ -31090,6 +31174,7 @@ backdropFilter: 'none',boxShadow:'0 16px 48px rgba(0,0,0,0.5), 0 0 24px rgba(99,
                   let n = 0;
                   try {
                     n = threeRef.current.binding ? threeRef.current.binding.clearAllBindings() : 0;
+                    try { recordHistory(); } catch (e) {}
                   } catch (e) {}
                   toast.success(n + ' binding dihapus. Semua kabel dibersihkan.');
                   setClearBindConfirm(false);

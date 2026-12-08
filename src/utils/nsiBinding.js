@@ -39,6 +39,9 @@ const ROLE_BY_SLUG = {
   lever: BIND_ROLE_INPUT,        // bab 295: NSI L3 #44 — sumber sinyal
   sensor_block: BIND_ROLE_INPUT, // bab 305: NSI L3 #6 — SI + sensor (sumber sinyal)
   light_bulb: BIND_ROLE_OUTPUT,
+  door: BIND_ROLE_OUTPUT,        // NSI L2 #6 — output: buka/tutup lewat sinyal
+  hatch: BIND_ROLE_OUTPUT,       // NSI L2 #7 — output: buka/tutup lewat sinyal
+  locked_door: BIND_ROLE_OUTPUT, // NSI L3 #1 — output: buka/tutup lewat sinyal
 };
 
 // Daftar slug NSI BERPERAN GANDA. Diisi saat NSI-nya dirilis, contoh:
@@ -319,6 +322,76 @@ export function createBindingSystem(THREE, opts = {}) {
     if (typeof fn === 'function' && inputStateReaders.indexOf(fn) < 0) inputStateReaders.push(fn);
   }
 
+  // ══════════════════════════════════════════════════════════════════════
+  // DRIVER OUTPUT NON-BOHLAM — Door / Hatch / Locked Door (bab 320)
+  // ══════════════════════════════════════════════════════════════════════
+  // Output seperti bohlam cukup glow + PointLight. Door/Hatch/Locked Door
+  // TIDAK punya itu — aksinya adalah mengubah `target` sudut animasi.
+  //
+  // ⚠️ BUG TERUKUR (2026-12-07, laporan atasan "pintu menyala terang"):
+  //    deteksi driver DULU hanya lewat slug (`userData.blockSlug`). Pintu hasil
+  //    restore/undo menyimpan `blockSlug = null` (BlockSimulator3D baris 20331),
+  //    sehingga driver TIDAK ketemu → jatuh ke jalur BOHLAM → pintu diberi
+  //    glow + aura + PointLight = "menyala terang".
+  //    FIX: pencocokan WAJIB lewat FLAG interaktif (isDoor/isHatch/isLockedDoor),
+  //    bukan slug. Flag ini selalu ada di SEMUA jalur pembuatan (place, clone,
+  //    mirror, restore) → universal.
+  //
+  // ATURAN AKSI (permintaan atasan, 2026-12-07): sinyal ON = TOGGLE.
+  //   • pintu TERTUTUP + sinyal ON → TERBUKA
+  //   • pintu TERBUKA  + sinyal ON → TERTUTUP
+  // Karena itu pemicunya EDGE (transisi OFF→ON), bukan level. ON yang
+  // menetap TIDAK men-toggle berulang; clone/paint/refresh tetap idempoten.
+  const outputMatchers = [];         // [{ match(block)->bool, drive(block,on,ctx) }]
+  const lastOutOn = new Map();       // output.uuid -> status sinyal terakhir
+
+  /**
+   * Daftarkan driver output. `target` boleh:
+   *  • string slug  → dicocokkan ke flag standar (door/hatch/locked_door) +
+   *    blockSlug (untuk NSI masa depan yang hanya punya slug).
+   *  • function     → predikat bebas `(block) => boolean`.
+   * Urutan pendaftaran menentukan prioritas (yang didaftarkan lebih dulu menang).
+   */
+  function registerOutputDriver(target, fn) {
+    if (typeof fn !== 'function') return;
+    let match;
+    if (typeof target === 'function') {
+      match = target;
+    } else if (typeof target === 'string' && target) {
+      const slug = target;
+      match = (block) => {
+        const ud = block && block.userData;
+        if (!ud) return false;
+        if (slug === 'door' && (ud.isDoor || ud.blockSlug === 'door')) return true;
+        if (slug === 'hatch' && (ud.isHatch || ud.blockSlug === 'hatch')) return true;
+        if (slug === 'locked_door' && (ud.isLockedDoor || ud.blockSlug === 'locked_door')) return true;
+        return slugOf(block) === slug;
+      };
+    } else {
+      return;
+    }
+    outputMatchers.push({ match, drive: fn });
+  }
+
+  function driverFor(block) {
+    for (let i = 0; i < outputMatchers.length; i++) {
+      try {
+        if (outputMatchers[i].match(block)) return outputMatchers[i].drive;
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  /** Block yang punya aksi interaktif sendiri (bukan lampu). Dipakai sebagai
+   *  guard terakhir: output interaktif TIDAK PERNAH boleh dapat efek bohlam. */
+  function isInteractiveNsi(block) {
+    const ud = block && block.userData;
+    if (!ud) return false;
+    return !!(ud.isDoor || ud.isHatch || ud.isLockedDoor || ud.isSwitch
+      || ud.isBigSwitch || ud.isLever || ud.isPumpkin
+      || ud.isSmallTreasure || ud.isMediumTreasure || ud.isBigTreasure);
+  }
+
   function readBlockState(block) {
     if (!block) return undefined;
     for (let i = 0; i < inputStateReaders.length; i++) {
@@ -448,6 +521,31 @@ export function createBindingSystem(THREE, opts = {}) {
   }
 
   function applyOutput(block, on) {
+    // ── OUTPUT BER-DRIVER (bab 320): Door / Hatch / Locked Door, dan SEMUA
+    //    output non-bohlam masa depan (daya gerak, terbang, dll). ──
+    // Dijalankan SEBELUM logika bohlam. Bila blok punya driver, driver yang
+    // menangani aksinya; glow/aura/PointLight bohlam dilewati.
+    const drv = driverFor(block);
+    if (drv) {
+      const prev = lastOutOn.has(block.uuid) ? lastOutOn.get(block.uuid) : false;
+      const changed = !!on !== prev;
+      lastOutOn.set(block.uuid, !!on);
+      // Setiap TRANSISI sinyal (naik ke ON atau turun ke OFF) = toggle.
+      // Saklar yang tetap ON/OFF tidak toggle berulang (idempoten).
+      if (changed) {
+        try { drv(block, !!on, { prev }); } catch (e) {}
+      }
+      return;
+    }
+    // ── GUARD MUTLAK (2026-12-07): NSI INTERAKTIF BUKAN LAMPU ──
+    // Kalau blok punya aksi interaktif sendiri (pintu/palka/saklar/tuas/peti/
+    // dll) tapi BELUM punya driver, JANGAN pernah beri efek bohlam. Tanpa guard
+    // ini, blok interaktif yang tidak terdaftar akan "menyala terang"
+    // (glow + aura + PointLight) — bug nyata yang dilaporkan atasan.
+    if (isInteractiveNsi(block)) {
+      lastOutOn.set(block.uuid, !!on);
+      return;
+    }
     // ── ATURAN (laporan pemilik 2026-11-29): MATERIAL BOHLAM TIDAK DISENTUH ──
     // Bug "tiba-tiba jadi transparan lalu normal" berasal dari mutasi material
     // (color/opacity/transparent). Sekarang ON/OFF hanya lewat:
@@ -826,6 +924,9 @@ export function createBindingSystem(THREE, opts = {}) {
     const n = wires.length;
     resetWires();
     signals.clear();
+    // bab 320: status sinyal output ikut direset supaya sambung-ulang setelah
+    // "Hapus semua" tetap bisa memicu aksi (edge OFF→ON) seperti pertama kali.
+    lastOutOn.clear();
     pendingSel = [];
     pending = null;
     hovered = null;
@@ -928,11 +1029,71 @@ export function createBindingSystem(THREE, opts = {}) {
     wires.length = 0;
   }
 
+  // ══════════════════════════════════════════════════════════════════════
+  // SNAPSHOT / RESTORE KONEKSI (bab 321, laporan atasan 2026-12-07)
+  // ══════════════════════════════════════════════════════════════════════
+  // Identitas koneksi = INDEKS blok di `getBlocks()`, BUKAN uuid.
+  // Alasan: undo/redo menghancurkan semua mesh dan membuat ulang dengan uuid
+  // BARU, tetapi URUTAN array sama persis dengan urutan snapshot. Indeks jadi
+  // jangkar stabil tanpa perlu `bindId` khusus — bekerja untuk SEMUA sistem
+  // koneksi masa depan (input/output baru, daya gerak, terbang, dll).
+  function serializeConnections() {
+    const blocks = getBlocks();
+    const idx = new Map();
+    blocks.forEach((b, i) => idx.set(b.uuid, i));
+    const out = [];
+    for (const w of wires) {
+      const ii = idx.has(w.inputId) ? idx.get(w.inputId) : -1;
+      const oi = idx.has(w.outputId) ? idx.get(w.outputId) : -1;
+      if (ii < 0 || oi < 0) continue;
+      const sig = signals.has(w.inputId)
+        ? !!signals.get(w.inputId)
+        : (w.from ? effectiveSignal(w.from) : false);
+      out.push({ inputIndex: ii, outputIndex: oi, signal: sig });
+    }
+    return out;
+  }
+
+  function restoreConnections(entries) {
+    resetWires();
+    signals.clear();
+    lastOutOn.clear();
+    const blocks = getBlocks();
+    for (const e of (entries || [])) {
+      if (!e || typeof e.inputIndex !== 'number' || typeof e.outputIndex !== 'number') continue;
+      const inp = blocks[e.inputIndex];
+      const out = blocks[e.outputIndex];
+      if (!inp || !out) continue;
+      startWire(inp, out);
+      if (typeof e.signal === 'boolean') signals.set(inp.uuid, e.signal);
+    }
+    // ⚠️ BUG TERUKUR (2026-12-07): refreshOutputs di bawah MEMICU driver dan
+    // men-toggle pintu yang baru saja dipulihkan (undo lalu pintu langsung
+    // tertutup). State fisik pintu SUDAH dipulihkan oleh snapshot blok
+    // (doorAngle/dll) — jadi restore TIDAK boleh mengeksekusi aksi apa pun.
+    // FIX: isi lastOutOn dengan status sinyal pulihan SEBELUM refresh, sehingga
+    // tidak ada edge palsu (prev === on) → driver tidak terpanggil.
+    for (const w of wires) {
+      const on = outputOnFor(w.outputId);
+      lastOutOn.set(w.outputId, on);
+    }
+    refreshOutputs();
+    return wires.length;
+  }
+
+  /** Bersihkan border lama (mesh hasil undo sudah di-dispose) lalu pasang
+   *  border baru untuk blok żywe. Mencegah artefak abu-abu/border hantu. */
+  function reconcileBlocks() {
+    removeBorders();
+    if (enabled) refreshBorders();
+  }
+
   return {
     enable, disable, hover, click, toggleSwitch, setSignal, signalOf, isConnectedInput,
-    update, dispose, resetWires, refreshOutputs,
+    registerOutputDriver, update, dispose, resetWires, refreshOutputs,
     selectFromBox, selectRoleFromBox, clearPendingSelection, selectionInfo,
     clearAllBindings, cloneConnections, registerInputStateReader,
+    serializeConnections, restoreConnections, reconcileBlocks,
     get enabled() { return enabled; },
     get wireCount() { return wires.length; },
     get selectedInput() { return pending; },
