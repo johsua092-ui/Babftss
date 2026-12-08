@@ -2495,7 +2495,7 @@ _handles.forEach((p) => {
       g.userData.sitBtn = _old.userData.sitBtn || null;
     }
     g.userData = {
-      head: null, torso: null, leftArm: null, rightArm: null, leftLeg: null, rightLeg: null,
+      head: null, torso: null,
       vy: 0, isGrounded: true, walkTimer: 0,
       walkSpeed: (_old && _old.userData.walkSpeed) || 10, baseWalkSpeed: 10, baseJumpPower: 15,
       flyEnabled: false, flySpeed: 36, flySpeedMultiplier: 1.6, flyBlend: 0,
