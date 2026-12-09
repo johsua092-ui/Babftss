@@ -73,6 +73,11 @@ import {
   NSI_LV_SLUG, LV_ON_TILT, LV_OFF_TILT, LV_BBOX,
   attachLeverParts, setLeverState, stepLever, paintLeverBar,
 } from '../utils/nsiLever.js';
+// bab 322: Button (NSI L3 #37) — mechanical INPUT, momentary (tap) / hold.
+import {
+  NSI_BTN_SLUG, attachButtonParts, setButtonState, stepButton, paintButton,
+  BTN_PULSE_MS,
+} from '../utils/nsiButton.js';
 // bab 305: Sensor Block (NSI L3 #6) — SI + mechanical INPUT. Tidak bisa dicat;
 // collision default OFF; HIJAU bila volume-nya ditembus block/avatar.
 import {
@@ -307,6 +312,7 @@ const CLONE_PART_BUILDERS = {
   big_switch: (THREE, dst, on) => attachBigSwitchParts(THREE, dst, on),
   lever: (THREE, dst, on) => attachLeverParts(THREE, dst, on),
   sensor_block: (THREE, dst, on) => attachSensorParts(THREE, dst, on),
+  button: (THREE, dst, on) => attachButtonParts(THREE, dst, on),
 };
 function registerClonePartBuilder(slug, fn) {
   if (typeof slug === 'string' && slug && typeof fn === 'function') {
@@ -16751,6 +16757,12 @@ Now you can apply Displacement for detailed effect.`);
           if (!_lb2 || !_lb2.userData || !_lb2.userData.isLever) continue;
           try { stepLever(_lb2); } catch (e) {}
         }
+        // ── NSI BUTTON L3 #37 (bab 322) — state langsung, no-op step
+        for (let _btnI = 0; _btnI < _blocks.length; _btnI++) {
+          const _btnB = _blocks[_btnI];
+          if (!_btnB || !_btnB.userData || !_btnB.userData.isButton) continue;
+          try { stepButton(_btnB); } catch (e) {}
+        }
         // ── NSI SENSOR BLOCK L3 #6 (bab 305): DETEKSI VOLUME ──
         // ATURAN MUTLAK PEMILIK (2026-12-03):
         //  • Block di SAMPING / DI ATAS kulit sensor (anchor ATAU unanchor)
@@ -17766,14 +17778,69 @@ Now you can apply Displacement for detailed effect.`);
       // adalah interaksi UI — TIDAK boleh dijadikan awal click scene,
       // supaya tidak "nembus" ke scene 3D di belakang UI.
       if (e.target !== renderer.domElement) { clickDownPos = null; return; }
-      clickDownPos = { x: e.clientX, y: e.clientY };
+      clickDownPos = { x: e.clientX, y: e.clientY, t: performance.now() };
+      // ── ATURAN MUTLAK NSI INTERAKTIF (perintah pemilik): interaksi Button
+      //    HANYA saat TIDAK ada tool aktif. Gate ini HANYA menyetop logika
+      //    Button — BUKAN clickDownPos (kalau clickDownPos null, SEMUA tool
+      //    termasuk Place mati). Jadi: set dulu clickDownPos, baru gate. ──
+      if (toolRef.current !== null || signEditRef.current) return;
+      // Button hold: cari block di bawah kursor saat mousedown, langsung ON.
+      try {
+        const rect = renderer.domElement.getBoundingClientRect();
+        const mx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        const my = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        const rc = new THREE.Raycaster();
+        rc.setFromCamera({ x: mx, y: my }, camera);
+        const hits = rc.intersectObjects(threeRef.current.blocks, true);
+        let _b = hits.length > 0 ? hits[0].object : null;
+        while (_b && !(_b.userData && _b.userData.isBlock) && _b.parent) _b = _b.parent;
+        if (_b && _b.userData && _b.userData.isButton) {
+          clickDownPos.buttonBlock = _b;
+          clickDownPos.buttonStart = performance.now();
+          // HOLD: langsung ON saat mousedown, kirim sinyal ON.
+          const st = _b.userData.btn || (_b.userData.btn = { on: false });
+          st._held = true;
+          setButtonState(THREE, _b, true);
+          try { threeRef.current.binding && threeRef.current.binding.setSignal(_b, true); } catch (e) {}
+          // Jadwalkan OFF setelah BTN_PULSE_MS (untuk tap — kalau hold, _held tetap true → skip)
+          if (!threeRef.current._buttonPulseTimers) threeRef.current._buttonPulseTimers = new Map();
+          const prev = threeRef.current._buttonPulseTimers.get(_b.uuid);
+          if (prev) clearTimeout(prev);
+          const timer = setTimeout(() => {
+            const s = _b.userData && _b.userData.btn;
+            if (s && !s._held) {
+              setButtonState(THREE, _b, false);
+              try { threeRef.current.binding && threeRef.current.binding.setSignal(_b, false); } catch (e) {}
+            }
+            if (threeRef.current._buttonPulseTimers) threeRef.current._buttonPulseTimers.delete(_b.uuid);
+          }, BTN_PULSE_MS);
+          threeRef.current._buttonPulseTimers.set(_b.uuid, timer);
+        }
+      } catch (e) {}
     };
 
     const onWindowMouseUp = (e) => {
       if (e.button !== 0 || !clickDownPos) return;
+      const _btnBlock = clickDownPos.buttonBlock;
+      const _btnStart = clickDownPos.buttonStart;
       const dx = e.clientX - clickDownPos.x;
       const dy = e.clientY - clickDownPos.y;
       clickDownPos = null;
+      // Button hold release: jika tahan > BTN_PULSE_MS → OFF (cancel timer).
+      if (_btnBlock) {
+        const held = (performance.now() - (_btnStart || 0)) > BTN_PULSE_MS;
+        const st = _btnBlock.userData && _btnBlock.userData.btn;
+        if (st) st._held = false;
+        if (held) {
+          if (threeRef.current._buttonPulseTimers) {
+            const t = threeRef.current._buttonPulseTimers.get(_btnBlock.uuid);
+            if (t) { clearTimeout(t); threeRef.current._buttonPulseTimers.delete(_btnBlock.uuid); }
+          }
+          setButtonState(THREE, _btnBlock, false);
+          try { threeRef.current.binding && threeRef.current.binding.setSignal(_btnBlock, false); } catch (e) {}
+        }
+        // tap (< BTN_PULSE_MS): timer OFF akan fire sendiri → jangan set OFF di sini
+      }
       // Jika mouse gerak > 5px → itu drag (orbit/pan), bukan click → skip
       if (Math.hypot(dx, dy) > CLICK_THRESHOLD) return;
       // Jika TransformControls sedang drag gizmo → skip
@@ -17821,7 +17888,7 @@ Now you can apply Displacement for detailed effect.`);
         if (_doorHits.length > 0) {
           // Telusuri ke atas sampai menemukan block pintu (kalau kena anak mesh)
           let _d = _doorHits[0].object;
-          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin || _d.userData.isSwitch || _d.userData.isBigSwitch || _d.userData.isLever)) && _d.parent) _d = _d.parent;
+          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin || _d.userData.isSwitch || _d.userData.isBigSwitch || _d.userData.isLever || _d.userData.isButton)) && _d.parent) _d = _d.parent;
           // ── NSI SIGN (bab 222): klik saat DEKAT → MODAL EDIT TEKS ──
           // Jarak = user → Sign: mode avatar = posisi avatar; mode kamera =
           // posisi kamera. SIGN_EDIT_RANGE = 5 block (10 studs) — konstanta.
@@ -17952,6 +18019,15 @@ Now you can apply Displacement for detailed effect.`);
             try { setLeverState(THREE, _d, _lvNyala); } catch (e) {}
             try { threeRef.current.binding && threeRef.current.binding.setSignal(_d, _lvNyala); } catch (e) {}
             return;   // klik lever hanya untuk toggle
+          }
+          // ── NSI BUTTON L3 #37 (bab 322) — mechanical INPUT momentary ──
+          // Aturan mutlak pemilik: tap = ON pendek lalu OFF; hold = ON terus.
+          // Di sini hanya TAP (click singkat). Hold ditangani di mousedown/mouseup
+          // (di bawah). Sinyal dikirim via binding.setSignal.
+          if (_d && _d.userData && _d.userData.isButton) {
+            // Button sudah ditangani di mousedown (ON + timer). Di sini hanya
+            // pastikan tap cepat tidak double-trigger. Skip.
+            return;
           }
         }
       }
@@ -18266,6 +18342,11 @@ Now you can apply Displacement for detailed effect.`);
             try { attachLeverParts(THREE, block, false); }
             catch (e) { console.warn('[lever] bagian gagal:', e && e.message); }
           }
+          // ── NSI BUTTON L3 #37 (bab 322): mechanical INPUT momentary ──
+          if (blockDef.slug === NSI_BTN_SLUG) {
+            try { attachButtonParts(THREE, block, false); }
+            catch (e) { console.warn('[button] bagian gagal:', e && e.message); }
+          }
           // ── NSI SENSOR BLOCK L3 #6 (bab 305) ──
           // Default MERAH (off) + collision OFF (tembus) sesuai perintah
           // pemilik; pemilik boleh menyalakan collision lewat panel Property.
@@ -18418,6 +18499,12 @@ Now you can apply Displacement for detailed effect.`);
             // ── LEVER (bab 295): cat hanya batang tuas; ujung merah/hijau tetap.
             if (slug === NSI_LV_SLUG) {
               try { paintLeverBar(THREE, mesh, color); } catch (e) {}
+              return;
+            }
+            // ── BUTTON (bab 322): cat HANYA casing abu (shell, partMask=1).
+            //    Cap merah/hijau, bezel, gap TIDAK boleh berubah.
+            if (slug === NSI_BTN_SLUG) {
+              try { paintButton(THREE, mesh, color); } catch (e) {}
               return;
             }
             const isGlow = mats.some(m => m && m.userData && m.userData.isGlowBlock);
@@ -20206,6 +20293,8 @@ Now you can apply Displacement for detailed effect.`);
           bsOn: (b.userData && b.userData.bs) ? !!b.userData.bs.on : null,
           // bab 295: LEVER — status tuas ikut snapshot.
           lvOn: (b.userData && b.userData.lv) ? !!b.userData.lv.on : null,
+          // bab 322: Button state (momentary — biasanya false setelah pulse)
+          btnOn: (b.userData && b.userData.btn) ? !!b.userData.btn.on : null,
           // bab 305: SENSOR BLOCK — status deteksi (merah/hijau) ikut snapshot.
           sensorOn: (b.userData && b.userData.sensor) ? !!b.userData.sensor.on : null,
           // BAB 304: paritas cermin NSI ikut snapshot (undo/redo/load).
@@ -20379,6 +20468,15 @@ Now you can apply Displacement for detailed effect.`);
         if (s.blockSlug === 'lever' || s.lvOn !== null && s.lvOn !== undefined) {
           try { attachLeverParts(THREE, block, s.lvOn === true); }
           catch (e) { console.warn('[lever] restore bagian gagal:', e && e.message); }
+        }
+        // bab 322: Button — rebuild state + warna cat casing (undo/redo)
+        if (s.blockSlug === NSI_BTN_SLUG || s.btnOn !== null && s.btnOn !== undefined) {
+          try {
+            attachButtonParts(THREE, block, s.btnOn === true);
+            if (s.paintColor) {
+              try { paintButton(THREE, block, s.paintColor); } catch (e) {}
+            }
+          } catch (e) { console.warn('[button] restore bagian gagal:', e && e.message); }
         }
         // bab 305: SENSOR BLOCK — bangun ulang rangka + panel kaca. Tanpa ini
         // hasil undo/redo/load kehilangan panel kaca & status deteksi.
@@ -26111,7 +26209,7 @@ Now you can apply Displacement for detailed effect.`);
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
               <button
-                onClick={handleResetCamera}
+                onClick={() => setShowResetCameraConfirm(true)}
                 title="Reset kamera ke posisi awal"
                 style={{
                   display: 'flex', alignItems: 'center', gap: 8,

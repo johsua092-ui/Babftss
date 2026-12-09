@@ -37,6 +37,7 @@ const ROLE_BY_SLUG = {
   switch: BIND_ROLE_INPUT,
   big_switch: BIND_ROLE_INPUT,   // bab 287: NSI L3 #43 — sumber sinyal/daya
   lever: BIND_ROLE_INPUT,        // bab 295: NSI L3 #44 — sumber sinyal
+  button: BIND_ROLE_INPUT,      // bab 322: NSI L3 #37 — sumber sinyal (momentary)
   sensor_block: BIND_ROLE_INPUT, // bab 305: NSI L3 #6 — SI + sensor (sumber sinyal)
   light_bulb: BIND_ROLE_OUTPUT,
   door: BIND_ROLE_OUTPUT,        // NSI L2 #6 — output: buka/tutup lewat sinyal
@@ -389,7 +390,8 @@ export function createBindingSystem(THREE, opts = {}) {
     if (!ud) return false;
     return !!(ud.isDoor || ud.isHatch || ud.isLockedDoor || ud.isSwitch
       || ud.isBigSwitch || ud.isLever || ud.isPumpkin
-      || ud.isSmallTreasure || ud.isMediumTreasure || ud.isBigTreasure);
+      || ud.isSmallTreasure || ud.isMediumTreasure || ud.isBigTreasure
+      || ud.isButton);
   }
 
   function readBlockState(block) {
