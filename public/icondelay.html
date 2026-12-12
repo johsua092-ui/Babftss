@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<title>Icon Delay — NSI L3 #45 (bab 323)</title>
+<style>
+  html,body{margin:0;padding:0;background:transparent;overflow:hidden}
+  #c{display:block}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script type="module">
+import * as THREE from '/node_modules/three/build/three.module.js';
+import { makeDelayGroup } from '/src/utils/nsiDelay.js';
+const S = 256, DPR = 1;
+const canvas = document.getElementById('c');
+canvas.width = S; canvas.height = S;
+canvas.style.width = S + 'px'; canvas.style.height = S + 'px';
+const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, preserveDrawingBuffer: true });
+renderer.setClearColor(0x000000, 0);
+renderer.setSize(S, S, false);
+renderer.setPixelRatio(DPR);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, 1, 0.01, 100);
+const grp = makeDelayGroup(THREE, { on: false });
+scene.add(grp);
+scene.add(new THREE.AmbientLight(0xffffff, 0.45));
+const dir = new THREE.DirectionalLight(0xffffff, 1.2);
+dir.position.set(0.6, 1.2, 0.9);
+scene.add(dir);
+scene.add(new THREE.HemisphereLight(0xbcd4ff, 0x202028, 0.3));
+grp.computeBoundingBox = () => {};
+// bbox dari group children
+const box = new THREE.Box3().setFromObject(grp);
+const size = new THREE.Vector3(); box.getSize(size);
+const LEBAR = Math.max(size.x, size.y, size.z);
+const FOV = 60 * Math.PI / 180, FILL = 0.62;
+const R = (LEBAR / 2) / Math.tan(FOV / 2) / FILL;
+camera.position.set(R * 0.42, R * 0.58, R * 0.68);
+camera.lookAt(box.getCenter(new THREE.Vector3()));
+function render() {
+  renderer.render(scene, camera);
+  try {
+    const gl = renderer.getContext();
+    const px = new Uint8Array(4);
+    gl.readPixels(Math.floor(S / 2), Math.floor(S / 2), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    return px[3] !== 0;
+  } catch (e) { return false; }
+}
+let tries = 0;
+(function tick() {
+  const ok = render();
+  if (ok || tries > 40) {
+    window.__ICONS_READY = true;
+    window.__grab = () => canvas.toDataURL('image/png');
+    return;
+  }
+  tries++;
+  setTimeout(tick, 120);
+})();
+</script>
+</body>
+</html>
+EOF
+echo created

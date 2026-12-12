@@ -37,6 +37,7 @@ const ROLE_BY_SLUG = {
   switch: BIND_ROLE_INPUT,
   big_switch: BIND_ROLE_INPUT,   // bab 287: NSI L3 #43 — sumber sinyal/daya
   lever: BIND_ROLE_INPUT,        // bab 295: NSI L3 #44 — sumber sinyal
+  delay: BIND_ROLE_BOTH,       // bab 323: NSI L3 #45 — mechanical process (dual role)
   button: BIND_ROLE_INPUT,      // bab 322: NSI L3 #37 — sumber sinyal (momentary)
   sensor_block: BIND_ROLE_INPUT, // bab 305: NSI L3 #6 — SI + sensor (sumber sinyal)
   light_bulb: BIND_ROLE_OUTPUT,
@@ -345,6 +346,36 @@ export function createBindingSystem(THREE, opts = {}) {
   // menetap TIDAK men-toggle berulang; clone/paint/refresh tetap idempoten.
   const outputMatchers = [];         // [{ match(block)->bool, drive(block,on,ctx) }]
   const lastOutOn = new Map();       // output.uuid -> status sinyal terakhir
+  // Per-input EDGE (2026-12-12): blok BUTA (Delay mode normal) harus menerima
+  // SETIAP perubahan sinyal per-input, bukan hasil OR gabungan. Tanpa ini,
+  // toggle ke-2 (masih ada toggle lain ON) tidak terlihat "berubah".
+  const edgeNotifiers = [];         // [{ match(block)->bool, notify(block,on) }]
+  const lastInOn = new Map();        // input.uuid -> status sinyal terakhir per-input
+  function registerInputEdge(target, fn) {
+    if (typeof fn !== 'function') return;
+    const match = (typeof target === 'function')
+      ? target
+      : (block) => { try { return slugOf(block) === target; } catch (e) { return false; } };
+    edgeNotifiers.push({ match, notify: fn });
+  }
+  function notifyInputEdges(inputBlock, on) {
+    // Kunci per (input, output): toggle ke-2 saat toggle ke-1 masih ON tetap
+    // dihitung sebagai sinyal BARU untuk Delay yang sama.
+    for (const w of wires) {
+      if (w.inputId !== inputBlock.uuid) continue;
+      const out = w.to;
+      if (!out) continue;
+      const key = inputBlock.uuid + '|' + out.uuid;
+      const prev = lastInOn.has(key) ? lastInOn.get(key) : false;
+      lastInOn.set(key, !!on);
+      if (!!on === prev) continue;
+      for (let i = 0; i < edgeNotifiers.length; i++) {
+        try {
+          if (edgeNotifiers[i].match(out)) edgeNotifiers[i].notify(out, !!on, inputBlock);
+        } catch (e) {}
+      }
+    }
+  }
 
   /**
    * Daftarkan driver output. `target` boleh:
@@ -391,7 +422,7 @@ export function createBindingSystem(THREE, opts = {}) {
     return !!(ud.isDoor || ud.isHatch || ud.isLockedDoor || ud.isSwitch
       || ud.isBigSwitch || ud.isLever || ud.isPumpkin
       || ud.isSmallTreasure || ud.isMediumTreasure || ud.isBigTreasure
-      || ud.isButton);
+      || ud.isButton || ud.isDelay);
   }
 
   function readBlockState(block) {
@@ -653,6 +684,8 @@ export function createBindingSystem(THREE, opts = {}) {
   /** Teruskan status sinyal EKSPLISIT dari app (bukan dari sw.on yang tak pernah diubah). */
   function setSignal(inputBlock, on) {
     signals.set(inputBlock.uuid, !!on);
+    // Setiap perubahan sinyal per-input diteruskan ke blok BUTA (mis. Delay).
+    try { notifyInputEdges(inputBlock, !!on); } catch (e) {}
     // LOGIKA GABUNGAN: sebuah output menyala bila MINIMAL SATU input-nya ON
     // (OR). Sebelum fix: toggle tiap saklar menimpa output → 2 saklar ke 1
     // bohlam membuat bohlam ikut mati walau saklar lain masih ON.
@@ -947,13 +980,63 @@ export function createBindingSystem(THREE, opts = {}) {
   function reconcile() {
     const live = new Set();
     for (const b of getBlocks()) live.add(b.uuid);
+    let removedAny = false;
+    const lostOutputs = [];
     for (let i = wires.length - 1; i >= 0; i--) {
       const w = wires[i];
       if (!live.has(w.inputId) || !live.has(w.outputId)) {
         if (w.mesh.parent) w.mesh.parent.remove(w.mesh);
         if (w.mesh.geometry) w.mesh.geometry.dispose();
         wires.splice(i, 1);
+        removedAny = true;
+        if (w.to) lostOutputs.push(w.to);
       }
+    }
+    // ── KHUSUS DELAY MODE KOTAK (perintah atasan 2026-12-12) ──
+    // Bila sumber daya (input toggle) DIHAPUS saat ON, Delay mode kotak harus
+    // KEHILANGAN DAYA: jalankan kotak merah lalu matikan output.
+    // HANYA Delay mode kotak (!legacy) yang diperlakukan begini; output lain
+    // tidak disentuh.
+    if (lostOutputs.length) {
+      const stillFed = new Set();
+      for (const w of wires) stillFed.add(w.outputId);
+      const seen = new Set();
+      for (const blk of lostOutputs) {
+        if (!blk || seen.has(blk.uuid)) continue;
+        seen.add(blk.uuid);
+        if (stillFed.has(blk.uuid)) continue;                 // masih ada kabel lain
+        const ud = blk.userData;
+        if (!ud || !ud.isDelay) continue;                     // HANYA Delay
+        if (ud.dl && ud.dl.legacy) continue;                  // HANYA mode kotak
+        const drv = driverFor(blk);
+        if (!drv) continue;
+        try { drv(blk, false, { prev: true, forced: true }); } catch (e) {}
+        lastOutOn.set(blk.uuid, false);
+      }
+    }
+    // ATURAN PEMILIK (2026-12-11): input DIHAPUS = sinyal OFF bagi output.
+    // Berlaku UNIVERSAL untuk semua output (sekarang & masa depan, termasuk
+    // Logic Gate yang berperan ganda): output yang kehilangan SEMUA input-nya
+    // WAJIB menerima transisi ON -> OFF, bukan dibiarkan "ON abadi".
+    if (removedAny) {
+      try {
+        const stillFed = new Set();
+        for (const w of wires) stillFed.add(w.outputId);
+        // ATURAN PEMILIK (2026-12-11) — dua kasus BERBEDA:
+        //  a) Blok PERAN GANDA (Delay, Logic Gate) = "penerima sekaligus penerus":
+        //     input-nya hilang → WAJIB diberi tahu OFF (menangkap & menahan OFF).
+        //  b) Output MURNI (lampu, pintu, dll): kabel diputus → tetap
+        //     mempertahankan state terakhir (ON tetap ON), sampai disambung
+        //     lagi ke input yang ber-kondisi OFF.
+        for (const [id, blk] of outputs) {
+          if (stillFed.has(id)) continue;
+          if (!lastOutOn.get(id)) continue;
+          if (bindRoleOf(blk) === BIND_ROLE_BOTH) {
+            applyOutput(blk, false);      // a) penerima-penerus: OFF
+          }
+          // b) output murni: sengaja TIDAK diubah.
+        }
+      } catch (e) {}
     }
     for (const id of Array.from(items.keys())) {
       if (!live.has(id)) items.delete(id);
@@ -1092,7 +1175,7 @@ export function createBindingSystem(THREE, opts = {}) {
 
   return {
     enable, disable, hover, click, toggleSwitch, setSignal, signalOf, isConnectedInput,
-    registerOutputDriver, update, dispose, resetWires, refreshOutputs,
+    registerOutputDriver, registerInputEdge, update, dispose, resetWires, refreshOutputs,
     selectFromBox, selectRoleFromBox, clearPendingSelection, selectionInfo,
     clearAllBindings, cloneConnections, registerInputStateReader,
     serializeConnections, restoreConnections, reconcileBlocks,

@@ -25,7 +25,8 @@
  * 3 tombol) supaya konsisten + mudah ditambah opsi baru.
  * ============================================================================
  */
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { toast } from 'sonner';
 import { Check } from 'lucide-react';
 
 const ACCENT = '#f59e0b';
@@ -83,6 +84,113 @@ function SelectAllButton({ onSelectAll }) {
         color: TEXT_PRIMARY,
       }}>Select All</span>
     </button>
+  );
+}
+
+/** Delay duration control (NSI L3 #45) — slider 1..10 detik. */
+function DelayDurationRow({ block, onChange }) {
+  const initial = parseFloat((block && block.userData && block.userData.dl && block.userData.dl.delaySec) || 1);
+  const [showModal, setShowModal] = useState(false);
+  const [localSec, setLocalSec] = useState(initial);
+  const [savedSec, setSavedSec] = useState(initial);
+  
+  useEffect(() => {
+    const v = parseFloat((block && block.userData && block.userData.dl && block.userData.dl.delaySec) || 1);
+    setLocalSec(v);
+    setSavedSec(v);
+  }, [block]);
+
+  const handleSave = () => {
+    let v = parseFloat(localSec);
+    // empty string, null, NaN, or < 0.05 -> clamp to 0.05
+    if (isNaN(v) || localSec === '' || localSec === null || v < 0.05) v = 0.05;
+    v = Math.max(0.05, Math.min(10, v));
+    v = Math.round(v * 100) / 100;
+    setLocalSec(v);
+    setSavedSec(v);
+    if (onChange) onChange('delaySec', block, v);
+    setShowModal(false);
+    try { toast.success(`Delay time diset ke ${v.toFixed(2)} detik`); } catch (e) {}
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setShowModal(true)}
+        style={{
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+          padding: '7px 9px', borderRadius: 9, cursor: 'pointer', width: '100%',
+          backgroundColor: 'rgba(30,41,59,0.5)', border: '1px solid rgba(216,168,63,0.35)',
+          transition: 'all 0.15s ease',
+        }}
+      >
+        <span style={{ fontFamily: 'Inter, sans-serif', fontSize: 12, fontWeight: 600, color: TEXT_PRIMARY }}>
+          Delay Time
+        </span>
+        <span style={{ fontFamily: 'Orbitron, sans-serif', fontSize: 12, fontWeight: 700, color: '#D8A83F' }}>
+          {savedSec.toFixed(2)} detik
+        </span>
+      </button>
+
+      {showModal && (
+        <div style={{
+          position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+          backgroundColor: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999
+        }} onClick={() => {}}>
+          <div style={{
+            backgroundColor: '#1e293b', padding: 20, borderRadius: 12, width: 280,
+            border: '1px solid rgba(216,168,63,0.5)', display: 'flex', flexDirection: 'column', gap: 12,
+            boxShadow: '0 10px 25px rgba(0,0,0,0.5)'
+          }} onClick={e => e.stopPropagation()}>
+            <style>{`input[type=number]::-webkit-outer-spin-button, input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }`}</style>
+            <h3 style={{ margin: 0, color: TEXT_PRIMARY, fontFamily: 'Inter, sans-serif', fontSize: 14, fontWeight: 600 }}>
+              Atur Delay Time
+            </h3>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <input
+                type="number"
+                step="0.01"
+                min="0.05"
+                max="10"
+                value={localSec}
+                autoFocus
+                onChange={(e) => setLocalSec(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') { e.preventDefault(); handleSave(); }
+                  if (e.key === 'Escape') { e.preventDefault(); setShowModal(false); }
+                }}
+                style={{
+                  padding: 8, borderRadius: 6, border: '1px solid rgba(148,163,184,0.3)',
+                  backgroundColor: '#0f172a', color: TEXT_PRIMARY, fontFamily: 'Inter, sans-serif', fontSize: 14,
+                  width: '100%', boxSizing: 'border-box', MozAppearance: 'textfield'
+                }}
+              />
+              <input
+                type="range"
+                min="1"
+                max="10"
+                step="1"
+                value={localSec}
+                onChange={(e) => setLocalSec(parseFloat(e.target.value))}
+                style={{ width: '100%', accentColor: '#D8A83F' }}
+              />
+            </div>
+            <div style={{ fontFamily: 'Inter, sans-serif', fontSize: 10, lineHeight: 1.4, color: TEXT_SECONDARY }}>
+              Min: 0.05 detik | Max: 10.00 detik
+            </div>
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 4 }}>
+              <button onClick={() => { setLocalSec(savedSec); setShowModal(false); try { toast.info('Perubahan dibatalkan'); } catch (e) {} }} style={{ flex: 1, padding: '6px 12px', borderRadius: 6, border: 'none', backgroundColor: '#334155', color: TEXT_PRIMARY, cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>
+                Batal
+              </button>
+              <button onClick={handleSave} style={{ flex: 1, padding: '6px 12px', borderRadius: 6, border: 'none', backgroundColor: '#D8A83F', color: '#0e1420', cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>
+                Konfirmasi
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -166,6 +274,11 @@ export default function PhysicsAnchorPanel({
   const curCollision = triState(collisionVals);
   const curShadow = triState(shadowVals);
 
+  // ── KHUSUS DELAY: opsi Legacy hanya untuk Delay yang terpilih. ──
+  const delayTargets = hasTarget ? targets.filter((b) => b && b.userData && b.userData.isDelay) : [];
+  const legacyVals = delayTargets.map((b) => !!(b.userData.dl && b.userData.dl.legacy));
+  const curLegacy = delayTargets.length ? triState(legacyVals) : 'off';
+
   const hintAnchorMixed = 'Nilai campur — klik untuk paksa seluruhnya ANKOR ON.';
   const hintCollisionMixed = 'Nilai campur — klik untuk paksa seluruhnya TABRAKAN ON.';
   const hintShadowMixed = 'Nilai campur — klik untuk paksa seluruhnya BAYANGAN ON.';
@@ -185,6 +298,11 @@ export default function PhysicsAnchorPanel({
     if (!hasTarget || !onMultiChange) return;
     const next = curShadow === 'mixed' || curShadow === 'off';
     targets.forEach((b) => onMultiChange('shadow', next));
+  };
+  const toggleLegacy = () => {
+    if (!delayTargets.length || !onMultiChange) return;
+    const next = curLegacy === 'mixed' || curLegacy === 'off';
+    delayTargets.forEach((b) => onMultiChange('legacy', next));
   };
 
   const transparencyPct = target && target.userData && typeof target.userData.transparencyPct === 'number'
@@ -247,6 +365,23 @@ export default function PhysicsAnchorPanel({
           hintOff="Block tidak punya bayangan."
           hintMixed={hintShadowMixed}
         />
+
+        {/* Opsi khusus DELAY: muncul bila ada MINIMAL SATU Delay terpilih
+            (multi-select boleh; opsi ini hanya milik Delay, bukan block lain). */}
+        {delayTargets.length > 0 && (
+          <OptionRow
+            label="Legacy"
+            state={curLegacy}
+            onToggle={toggleLegacy}
+            hintOn="Mode Legacy (merah) — kaca merah saat menangkap sinyal."
+            hintOff="Mode kotak (default) — kotak geser hijau/hitam/merah, kaca hijau saat sinyal diteruskan."
+            hintMixed="Nilai campur — klik untuk paksa seluruh Delay terpilih ke Legacy ON."
+            accent="#D8A83F"
+          />
+        )}
+        {single && target && target.userData && target.userData.isDelay && (
+          <DelayDurationRow block={target} onChange={onChange} />
+        )}
 
         {/* Transparency — BUKAN checkbox: tombol yang membuka jendela baru
             (pola tombol "+" panel Scale). Warna hijau tua (bukan oranye). */}

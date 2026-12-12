@@ -78,6 +78,12 @@ import {
   NSI_BTN_SLUG, attachButtonParts, setButtonState, stepButton, paintButton,
   BTN_PULSE_MS,
 } from '../utils/nsiButton.js';
+// bab 323: Delay (NSI L3 #45) — mechanical process (dual role input/output).
+import {
+  NSI_DELAY_SLUG, attachDelayParts, setDelayState, stepDelay, paintDelay,
+  setDelayDuration, captureDelay, consumeDelayOutput, toggleDelayLegacy, setDelayTint,
+} from '../utils/nsiDelay.js';
+import { createLegacyBar, createLegacyController } from '../utils/nsiDelayLegacy.js';
 // bab 305: Sensor Block (NSI L3 #6) — SI + mechanical INPUT. Tidak bisa dicat;
 // collision default OFF; HIJAU bila volume-nya ditembus block/avatar.
 import {
@@ -313,6 +319,7 @@ const CLONE_PART_BUILDERS = {
   lever: (THREE, dst, on) => attachLeverParts(THREE, dst, on),
   sensor_block: (THREE, dst, on) => attachSensorParts(THREE, dst, on),
   button: (THREE, dst, on) => attachButtonParts(THREE, dst, on),
+  delay: (THREE, dst, on) => attachDelayParts(THREE, dst, on),
 };
 function registerClonePartBuilder(slug, fn) {
   if (typeof slug === 'string' && slug && typeof fn === 'function') {
@@ -16171,8 +16178,13 @@ Now you can apply Displacement for detailed effect.`);
     const flyVel = new THREE.Vector3();
 
     // Animation loop — render every frame + apply fly camera movement
+    let _dlPrevMs = performance.now();
     const animate = () => {
       threeRef.current.animationId = requestAnimationFrame(animate);
+      // dt NYATA untuk hitungan Delay legacy (detik) — bukan asumsi 60 FPS.
+      const _dlNowMs = performance.now();
+      const _dlDt = Math.min(0.1, Math.max(0, (_dlNowMs - _dlPrevMs) / 1000));
+      _dlPrevMs = _dlNowMs;
       // bab 258: animasi kabel binding (scroll tekstur + ujung mengikuti block)
       try { threeRef.current.binding && threeRef.current.binding.update(); } catch (e) {}
       // ── bab 182b: pulihkan warna ghost setelah 1 detik "di luar area".
@@ -16758,11 +16770,30 @@ Now you can apply Displacement for detailed effect.`);
           try { stepLever(_lb2); } catch (e) {}
         }
         // ── NSI BUTTON L3 #37 (bab 322) — state langsung, no-op step
-        for (let _btnI = 0; _btnI < _blocks.length; _btnI++) {
-          const _btnB = _blocks[_btnI];
-          if (!_btnB || !_btnB.userData || !_btnB.userData.isButton) continue;
-          try { stepButton(_btnB); } catch (e) {}
-        }
+          for (let _btnI = 0; _btnI < _blocks.length; _btnI++) {
+            const _btnB = _blocks[_btnI];
+            if (!_btnB || !_btnB.userData || !_btnB.userData.isButton) continue;
+            try { stepButton(_btnB); } catch (e) {}
+          }
+          // ── NSI DELAY L3 #45 (bab 323) — no-op step
+          for (let _dlI = 0; _dlI < _blocks.length; _dlI++) {
+            const _dlB = _blocks[_dlI];
+            if (!_dlB || !_dlB.userData || !_dlB.userData.isDelay) continue;
+            try {
+              const _dl = _dlB.userData.dl;
+              if (_dl && !_dl.legacy && _dlB.userData.legacyCtl) {
+                // paused = dt 0 supaya hitungan tidak maju
+                _dlB.userData.legacyCtl.update(threeRef.current.__paused ? 0 : _dlDt);
+              } else {
+                stepDelay(_dlB);
+                // LATCH: teruskan LEVEL permanen (ON/OFF) ke output, bukan pulse 200ms.
+                const _out = consumeDelayOutput(_dlB);
+                if (_out && threeRef.current.binding) {
+                  threeRef.current.binding.setSignal(_dlB, _out.on);
+                }
+              }
+            } catch (e) {}
+          }
         // ── NSI SENSOR BLOCK L3 #6 (bab 305): DETEKSI VOLUME ──
         // ATURAN MUTLAK PEMILIK (2026-12-03):
         //  • Block di SAMPING / DI ATAS kulit sensor (anchor ATAU unanchor)
@@ -17054,6 +17085,34 @@ Now you can apply Displacement for detailed effect.`);
     // ══ bab 258: SISTEM BINDING (input/output mechanical) ══
     // Dibuat sekali; border/kabel dikelola modul nsiBinding.js.
     try {
+      // Legacy controller setup for Delay
+      window.__setupDelayLegacy = (THREE, block, binding) => {
+        if (!block || !block.userData || !block.userData.dl) return;
+        const st = block.userData.dl;
+        // PERINTAH ATASAN (2026-12-12, dikoreksi): Legacy TERCENTANG = mode MERAH
+        // (capture normal). Legacy TIDAK tercentang (DEFAULT) = mode KOTAK
+        // (hijau/hitam/merah + kaca hijau saat sinyal diteruskan).
+        if (st.legacy) {
+          if (block.userData.legacyCtl) {
+            try { block.userData.legacyCtl.reset(); } catch (e) {}
+            try { block.userData.legacyBar && block.userData.legacyBar.dispose && block.userData.legacyBar.dispose(); } catch (e) {}
+            block.userData.legacyCtl = null; block.userData.legacyBar = null;
+          }
+          return;
+        }
+        if (block.userData.legacyCtl) return; // already
+        try {
+          const bar = createLegacyBar(THREE);
+          const ctl = createLegacyController({
+            delayHandle: { group: block, setTint: (v) => { try { setDelayTint(THREE, block, v); } catch (e) {} } },
+            bar,
+            setSignalOut: (v) => { try { binding && binding.setSignal(block, !!v); } catch (e) {} },
+            getDelaySec: () => (block.userData.dl && block.userData.dl.delaySec) || 1,
+          });
+          block.userData.legacyBar = bar;
+          block.userData.legacyCtl = ctl;
+        } catch (e) { console.warn('legacy setup:', e); }
+      };
       threeRef.current.binding = createBindingSystem(THREE, {
         scene,
         getBlocks: () => threeRef.current.blocks || [],
@@ -17075,6 +17134,34 @@ Now you can apply Displacement for detailed effect.`);
           const _openNow = Math.abs(_ld.target) > 1e-6;
           _ld.target = _openNow ? 0 : LDR_OPEN_ANGLE;
         });
+        // Delay NSI L3 #45: LEVEL sinyal diteruskan.
+        //  • Mode normal: hanya edge ON yang memulai capture (hold merah → pulse).
+        //  • Mode Legacy: LEVEL ON maupun OFF diantrekan (kotak hijau untuk ON,
+        //    kotak merah untuk OFF) — lihat nsiDelayLegacy.js.
+        threeRef.current.binding.registerOutputDriver('delay', (block, on) => {
+          if (block.userData && block.userData.dl && !block.userData.dl.legacy && block.userData.legacyCtl) {
+            block.userData.legacyCtl.signal(!!on);
+          } else {
+            // BUTA: setiap perubahan sinyal gabungan = capture (toggle output).
+            captureDelay(THREE, block);
+          }
+        });
+        // PER-INPUT EDGE: Delay normal harus menangkap SETIAP sinyal per-input,
+        // bukan hanya perubahan OR gabungan. Dengan 3 toggle: menyalakan
+        // toggle ke-2 (saat ke-1 masih ON) juga dihitung sebagai sinyal baru.
+        threeRef.current.binding.registerInputEdge(
+          (b) => !!(b && b.userData && b.userData.isDelay),
+          (delayBlock) => {
+            try {
+              const dl = delayBlock.userData.dl;
+              if (dl && !dl.legacy && delayBlock.userData.legacyCtl) {
+                delayBlock.userData.legacyCtl.signal(true);
+              } else {
+                captureDelay(THREE, delayBlock);
+              }
+            } catch (e) {}
+          }
+        );
       } catch (e) { console.warn('registerOutputDriver gagal:', e); }
     } catch (e) { console.warn('binding system gagal init:', e); }
     // ══ bab 205: POOL CAHAYA TORCH — dibuat SEKALI, jumlah TETAP ══
@@ -17888,7 +17975,7 @@ Now you can apply Displacement for detailed effect.`);
         if (_doorHits.length > 0) {
           // Telusuri ke atas sampai menemukan block pintu (kalau kena anak mesh)
           let _d = _doorHits[0].object;
-          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin || _d.userData.isSwitch || _d.userData.isBigSwitch || _d.userData.isLever || _d.userData.isButton)) && _d.parent) _d = _d.parent;
+          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin || _d.userData.isSwitch || _d.userData.isBigSwitch || _d.userData.isLever || _d.userData.isButton || _d.userData.isDelay)) && _d.parent) _d = _d.parent;
           // ── NSI SIGN (bab 222): klik saat DEKAT → MODAL EDIT TEKS ──
           // Jarak = user → Sign: mode avatar = posisi avatar; mode kamera =
           // posisi kamera. SIGN_EDIT_RANGE = 5 block (10 studs) — konstanta.
@@ -18019,6 +18106,22 @@ Now you can apply Displacement for detailed effect.`);
             try { setLeverState(THREE, _d, _lvNyala); } catch (e) {}
             try { threeRef.current.binding && threeRef.current.binding.setSignal(_d, _lvNyala); } catch (e) {}
             return;   // klik lever hanya untuk toggle
+          }
+          // ── NSI DELAY L3 #45 (bab 323) — mechanical PROCESS (dual role) ──
+          if (_d && _d.userData && _d.userData.isDelay) {
+            if (_d.userData.dl && !_d.userData.dl.legacy && _d.userData.legacyCtl) {
+              // Klik manual = toggle level (ON <-> OFF) untuk menguji mode Legacy.
+              const lv = !(_d.userData.dl.legacyLevel || false);
+              _d.userData.dl.legacyLevel = lv;
+              try { _d.userData.legacyCtl.signal(lv); } catch (e) {}
+            } else {
+              // Klik manual = toggle level (ON <-> OFF), lalu ditahan N detik.
+              const st = _d.userData.dl || (_d.userData.dl = {});
+              const lv = !(st.manualLevel || false);
+              st.manualLevel = lv;
+              try { captureDelay(THREE, _d, lv); } catch (e) {}
+            }
+            return;   // klik delay = capture (hold) saja
           }
           // ── NSI BUTTON L3 #37 (bab 322) — mechanical INPUT momentary ──
           // Aturan mutlak pemilik: tap = ON pendek lalu OFF; hold = ON terus.
@@ -18347,6 +18450,11 @@ Now you can apply Displacement for detailed effect.`);
             try { attachButtonParts(THREE, block, false); }
             catch (e) { console.warn('[button] bagian gagal:', e && e.message); }
           }
+          if (blockDef.slug === NSI_DELAY_SLUG) {
+            try { attachDelayParts(THREE, block, false); }
+            catch (e) { console.warn('[delay] bagian gagal:', e && e.message); }
+            try { window.__setupDelayLegacy && window.__setupDelayLegacy(THREE, block, threeRef.current.binding); } catch (e) {}
+          }
           // ── NSI SENSOR BLOCK L3 #6 (bab 305) ──
           // Default MERAH (off) + collision OFF (tembus) sesuai perintah
           // pemilik; pemilik boleh menyalakan collision lewat panel Property.
@@ -18505,6 +18613,14 @@ Now you can apply Displacement for detailed effect.`);
             //    Cap merah/hijau, bezel, gap TIDAK boleh berubah.
             if (slug === NSI_BTN_SLUG) {
               try { paintButton(THREE, mesh, color); } catch (e) {}
+              return;
+            }
+            // ── DELAY (bab 323): ATURAN MUTLAK PEMILIK ──
+            //    Cat BOLEH. Yang berubah HANYA casing kayu (piringan + tiang).
+            //    Kaca, pasir, cincin kuning TIDAK PERNAH berubah warna oleh cat.
+            //    Warna status kaca (biru/merah/hijau) dan kotak Legacy = urusan lain.
+            if (slug === NSI_DELAY_SLUG || (mesh.userData && mesh.userData.isDelay)) {
+              try { paintDelay(THREE, mesh, color); } catch (e) {}
               return;
             }
             const isGlow = mats.some(m => m && m.userData && m.userData.isGlowBlock);
@@ -21982,6 +22098,18 @@ Now you can apply Displacement for detailed effect.`);
     } else if (kind === 'shadow') {
       block.userData.noShadow = !value;
       applyBlockShadow(block, !!value);
+    } else if (kind === 'delaySec') {
+      try { setDelayDuration(block, value); } catch (e) {}
+      // Jangan recordHistory tiap step slider — snapshot seluruh dunia bikin
+      // drag lag. Durasi dibaca real-time dari userData saat capture.
+      return;
+    } else if (kind === 'legacy') {
+      block.userData.dl = block.userData.dl || {};
+      block.userData.dl.legacy = !!value;
+      try {
+        toggleDelayLegacy(THREE, block, !!value, threeRef.current.binding);
+        window.__setupDelayLegacy && window.__setupDelayLegacy(THREE, block, threeRef.current.binding);
+      } catch (e) { console.warn('legacy toggle:', e); }
     }
     if (threeRef.current && threeRef.current.recordHistory) threeRef.current.recordHistory();
   };
