@@ -1,0 +1,12 @@
+const THREE = await import('./node_modules/three/build/three.module.js');
+const G = await import('./src/utils/nsiGate.js');
+const h = G.makeGateHousingGeometry(THREE);
+h.computeBoundingBox();
+console.log('housing bbox', h.boundingBox.min.toArray().map(v=>v.toFixed(3)), h.boundingBox.max.toArray().map(v=>v.toFixed(3)));
+const g = G.makeGateGeometry(THREE, {op:'AND',not:false}, false);
+g.computeBoundingBox();
+console.log('gabungan bbox', g.boundingBox.min.toArray().map(v=>v.toFixed(3)), g.boundingBox.max.toArray().map(v=>v.toFixed(3)));
+const p = g.getAttribute('position');
+let bad = [];
+for (let i = 0; i < p.count; i++) if (Math.abs(p.getX(i)) > 0.26) bad.push([p.getX(i), p.getY(i), p.getZ(i)].map(v=>v.toFixed(3)));
+console.log('vertex x>0.26:', bad.length, bad.slice(0,5));

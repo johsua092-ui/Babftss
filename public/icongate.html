@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Ikon Gate</title>
+<style>html,body{margin:0;background:transparent;overflow:hidden}canvas{display:block}</style>
+</head>
+<body>
+<script type="module">
+// Halaman ikon Gate (pola bab 131): 256x256 transparan, SATU mesh dari geometri
+// ASLI nsiGate.js, material vertex color, TANPA rAF (bab 134).
+import * as THREE from '/node_modules/three/build/three.module.js';
+import { makeGateGeometry } from '/src/utils/nsiGate.js';
+
+const params = new URLSearchParams(location.search);
+const mode = { op: (params.get('op') || 'AND').toUpperCase(), not: params.get('not') === '1' };
+const on = params.get('on') === '1';
+const SZ = parseInt(params.get('sz') || '256', 10);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+renderer.setSize(SZ, SZ);
+renderer.setPixelRatio(1);
+renderer.setClearColor(0x000000, 0);   // transparan
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+// kamera ortho-ish: 30° depan-atas, objek mengisi ±85% tile
+const camera = new THREE.PerspectiveCamera(26, 1, 0.01, 100);
+const geo = makeGateGeometry(THREE, mode, on);
+const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }));
+scene.add(mesh);
+geo.computeBoundingBox();
+const size = geo.boundingBox.getSize(new THREE.Vector3());
+// ⚠️ JEBAKAN TERUKUR: memakai maxDim membuat objek TERPOTONG tepi karena
+// diagonal (radius bounding sphere) > maxDim. Wajib pakai bounding sphere.
+geo.computeBoundingSphere();
+const radius = geo.boundingSphere.radius;
+// fov 26° -> setengah tinggi pandang = d*tan(13°); objek mengisi ~78% tile
+const d = (radius / 0.78) / Math.tan(13 * Math.PI / 180) * 1.02;
+const dir = new THREE.Vector3(0.62, 0.52, 0.85).normalize();
+camera.position.copy(dir.multiplyScalar(d));
+camera.lookAt(0, 0, 0);
+camera.aspect = 1; camera.updateProjectionMatrix();
+renderer.render(scene, camera);
+window.__READY = true;
+window.__META = { mode, on, bbox: size.toArray() };
+</script>
+</body>
+</html>

@@ -62,6 +62,10 @@ import {
   NSI_SW_SLUG, attachSwitchParts, setSwitchIndicator, stepSwitch, paintSwitchLever,
   SW_ON_TILT, SW_OFF_TILT, SW_BBOX,
 } from '../utils/nsiSwitch.js';
+// bab 324: Gate (NSI L3 #48) — chip logic gate, mode AND/OR/XOR + NOT.
+import {
+  NSI_GT_SLUG, attachGateParts, normalizeGateMode, evalGate, paintGate, getGateTop,
+} from '../utils/nsiGate.js';
 // bab 287: Big Switch (NSI L3 #43) — bodi trapesium + tuas rel, indikator
 // MERAH (mati) / HIJAU (memberi daya), klik-toggle + animasi 420 ms.
 import {
@@ -320,6 +324,11 @@ const CLONE_PART_BUILDERS = {
   sensor_block: (THREE, dst, on) => attachSensorParts(THREE, dst, on),
   button: (THREE, dst, on) => attachButtonParts(THREE, dst, on),
   delay: (THREE, dst, on) => attachDelayParts(THREE, dst, on),
+  // bab 324: Gate — mode {op,not} ikut; `on` = status indikator tersimpan.
+  gate: (THREE, dst, on) => {
+    const m = normalizeGateMode(dst && dst.userData && dst.userData.gate);
+    return attachGateParts(THREE, dst, m, !!on);
+  },
 };
 function registerClonePartBuilder(slug, fn) {
   if (typeof slug === 'string' && slug && typeof fn === 'function') {
@@ -16794,6 +16803,14 @@ Now you can apply Displacement for detailed effect.`);
               }
             } catch (e) {}
           }
+          // ── NSI GATE L3 #48 (bab 324) — SATU SUMBER KEBENARAN per frame ──
+          // Pemilik 2026-12-13 ("loop tidak berkedip"): settle di binding SUDAH
+          // menangani rantai, buffer, output, dan loop osilasi (clock). Loop
+          // frame TIDAK boleh mengevaluasi ulang dengan cara sendiri (dulu bisa
+          // dipanggil 2x per frame -> paritas sama -> tidak berkedip).
+          try {
+            if (threeRef.current.binding) threeRef.current.binding.settleGates();
+          } catch (e) {}
         // ── NSI SENSOR BLOCK L3 #6 (bab 305): DETEKSI VOLUME ──
         // ATURAN MUTLAK PEMILIK (2026-12-03):
         //  • Block di SAMPING / DI ATAS kulit sensor (anchor ATAU unanchor)
@@ -17119,6 +17136,12 @@ Now you can apply Displacement for detailed effect.`);
         toast,
       });
       try {
+        // bab 324: indikator Gate = turunan dari DATA (gateOn). Settle di
+        // binding bisa mengubah data TANPA lewat loop frame, jadi binding
+        // memberi tahu di sini agar muka simbol/indikator selalu ikut.
+        threeRef.current.binding.registerGateVisual((gBlock, gMode, gOn) => {
+          try { attachGateParts(THREE, gBlock, gMode, gOn); } catch (e) {}
+        });
         threeRef.current.binding.registerOutputDriver('door', (block) => {
           const _dd = block.userData.door || (block.userData.door = { angle: 0, target: 0 });
           const _openNow = Math.abs(_dd.target) > 1e-6;
@@ -17975,7 +17998,7 @@ Now you can apply Displacement for detailed effect.`);
         if (_doorHits.length > 0) {
           // Telusuri ke atas sampai menemukan block pintu (kalau kena anak mesh)
           let _d = _doorHits[0].object;
-          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin || _d.userData.isSwitch || _d.userData.isBigSwitch || _d.userData.isLever || _d.userData.isButton || _d.userData.isDelay)) && _d.parent) _d = _d.parent;
+          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin || _d.userData.isSwitch || _d.userData.isBigSwitch || _d.userData.isLever || _d.userData.isButton || _d.userData.isDelay || _d.userData.isGate)) && _d.parent) _d = _d.parent;
           // ── NSI SIGN (bab 222): klik saat DEKAT → MODAL EDIT TEKS ──
           // Jarak = user → Sign: mode avatar = posisi avatar; mode kamera =
           // posisi kamera. SIGN_EDIT_RANGE = 5 block (10 studs) — konstanta.
@@ -18106,6 +18129,28 @@ Now you can apply Displacement for detailed effect.`);
             try { setLeverState(THREE, _d, _lvNyala); } catch (e) {}
             try { threeRef.current.binding && threeRef.current.binding.setSignal(_d, _lvNyala); } catch (e) {}
             return;   // klik lever hanya untuk toggle
+          }
+          // ── NSI GATE L3 #48 (bab 324) — gerbang logika ──────────────────
+          // Klik = putar MODE dengan aturan pemilik: AND/OR/XOR = PINDAH mode
+          // (minimal satu selalu aktif, tidak bisa dicabut), NOT = toggle
+          // tambahan (tidak pernah sendirian). Mode lengkap diatur dari panel
+          // Property; klik cepat di blok = siklus AND → OR → XOR → (NOT ikut
+          // bila aktif) supaya bisa dilihat langsung di scene.
+          if (_d && _d.userData && _d.userData.isGate) {
+            const _gm = normalizeGateMode(_d.userData.gate);
+            const _nextOp = _gm.op === 'AND' ? 'OR' : (_gm.op === 'OR' ? 'XOR' : 'AND');
+            _d.userData.gate = { op: _nextOp, not: _gm.not };
+            const _pp = gatePortValues(_d, threeRef.current.binding);
+            const _gout = evalGate(_nextOp, _gm.not, _pp.a, _pp.b, _pp.n);   // n<=1 -> buffer
+            try { attachGateParts(THREE, _d, _d.userData.gate, _gout); } catch (e) {}
+            try {
+              if (threeRef.current.binding) {
+                // settle dulu supaya nilai seluruh rantai segar sebelum disebar
+                threeRef.current.binding.settleGates();
+                threeRef.current.binding.setSignal(_d, _gout);
+              }
+            } catch (e) {}
+            return;   // klik gate hanya untuk ganti mode
           }
           // ── NSI DELAY L3 #45 (bab 323) — mechanical PROCESS (dual role) ──
           if (_d && _d.userData && _d.userData.isDelay) {
@@ -18455,6 +18500,12 @@ Now you can apply Displacement for detailed effect.`);
             catch (e) { console.warn('[delay] bagian gagal:', e && e.message); }
             try { window.__setupDelayLegacy && window.__setupDelayLegacy(THREE, block, threeRef.current.binding); } catch (e) {}
           }
+          // ── NSI GATE L3 #48 (bab 324): chip + muka simbol/indikator sebagai
+          // ANAK mesh. Default AND tanpa NOT, indikator MATI (hitam-abu).
+          if (blockDef.slug === NSI_GT_SLUG) {
+            try { attachGateParts(THREE, block, { op: 'AND', not: false }, false); }
+            catch (e) { console.warn('[gate] bagian gagal:', e && e.message); }
+          }
           // ── NSI SENSOR BLOCK L3 #6 (bab 305) ──
           // Default MERAH (off) + collision OFF (tembus) sesuai perintah
           // pemilik; pemilik boleh menyalakan collision lewat panel Property.
@@ -18613,6 +18664,13 @@ Now you can apply Displacement for detailed effect.`);
             //    Cap merah/hijau, bezel, gap TIDAK boleh berubah.
             if (slug === NSI_BTN_SLUG) {
               try { paintButton(THREE, mesh, color); } catch (e) {}
+              return;
+            }
+            // ── GATE (bab 324, aturan pemilik 2026-12-13): cat HANYA casing
+            //    cap biru muda (partMask=1). Bodi, kaki, simbol, indikator
+            //    hijau/hitam TIDAK berubah.
+            if (slug === NSI_GT_SLUG || (mesh.userData && mesh.userData.isGate)) {
+              try { paintGate(THREE, mesh, color); } catch (e) {}
               return;
             }
             // ── DELAY (bab 323): ATURAN MUTLAK PEMILIK ──
@@ -20232,6 +20290,15 @@ Now you can apply Displacement for detailed effect.`);
             attachLeverParts(THREE, dstMesh, _lvNyala);
             return;
           }
+          // bab 324: GATE juga punya ANAK mesh (muka simbol + indikator).
+          // Mode {op,not} dan status ikut tersalin; clone/mirror memakai
+          // fungsi attach yang SAMA dengan place/restore.
+          if (_slugS === 'gate' || _slugD === 'gate') {
+            var _gMode = normalizeGateMode(srcMesh && srcMesh.userData && srcMesh.userData.gate);
+            var _gOn = !!(srcMesh && srcMesh.userData && srcMesh.userData.gateOn);
+            attachGateParts(THREE, dstMesh, _gMode, _gOn);
+            return;
+          }
           if (_slugS === 'locked_door' || _slugD === 'locked_door') {            var _ldA = 0;
             try {
               if (srcMesh && srcMesh.userData && srcMesh.userData.ld &&
@@ -20317,6 +20384,11 @@ Now you can apply Displacement for detailed effect.`);
             // bab 295: Lever via addBlock juga MATI (MERAH) + siap toggle
             try { attachLeverParts(THREE, b, false); }
             catch (e) { console.warn('[lever] addBlock bagian gagal:', e && e.message); }
+          }
+          if (slug === NSI_GT_SLUG) {
+            // bab 324: Gate via addBlock = AND tanpa NOT, indikator MATI
+            try { attachGateParts(THREE, b, { op: 'AND', not: false }, false); }
+            catch (e) { console.warn('[gate] addBlock bagian gagal:', e && e.message); }
           }
           scene.add(b);
           threeRef.current.blocks.push(b);
@@ -20409,6 +20481,11 @@ Now you can apply Displacement for detailed effect.`);
           bsOn: (b.userData && b.userData.bs) ? !!b.userData.bs.on : null,
           // bab 295: LEVER — status tuas ikut snapshot.
           lvOn: (b.userData && b.userData.lv) ? !!b.userData.lv.on : null,
+          // bab 324: GATE L3 #48 — mode {op,not} + status indikator ikut snapshot
+          // (undo/redo/load tidak boleh mengembalikan Gate ke mode lain).
+          gateMode: (b.userData && b.userData.gate)
+            ? { op: b.userData.gate.op, not: !!b.userData.gate.not } : null,
+          gateOn: (b.userData && b.userData.isGate) ? !!b.userData.gateOn : null,
           // bab 322: Button state (momentary — biasanya false setelah pulse)
           btnOn: (b.userData && b.userData.btn) ? !!b.userData.btn.on : null,
           // bab 305: SENSOR BLOCK — status deteksi (merah/hijau) ikut snapshot.
@@ -20585,6 +20662,15 @@ Now you can apply Displacement for detailed effect.`);
           try { attachLeverParts(THREE, block, s.lvOn === true); }
           catch (e) { console.warn('[lever] restore bagian gagal:', e && e.message); }
         }
+        // bab 324: GATE L3 #48 — bangun ulang muka simbol/indikator dengan
+        // mode + status tersimpan. Tanpa ini undo/redo kehilangan mode Gate.
+        if (s.blockSlug === NSI_GT_SLUG || s.gateMode) {
+          try {
+            const _gm = normalizeGateMode(s.gateMode);
+            block.userData.gate = _gm;
+            attachGateParts(THREE, block, _gm, s.gateOn === true);
+          } catch (e) { console.warn('[gate] restore bagian gagal:', e && e.message); }
+        }
         // bab 322: Button — rebuild state + warna cat casing (undo/redo)
         if (s.blockSlug === NSI_BTN_SLUG || s.btnOn !== null && s.btnOn !== undefined) {
           try {
@@ -20699,6 +20785,14 @@ Now you can apply Displacement for detailed effect.`);
           threeRef.current.binding.reconcileBlocks();  // buang border hantu hasil dispose
         }
       } catch (e) { console.warn('[binding] restore koneksi gagal:', e && e.message); }
+      // bab 324: setelah restore, evaluasi ulang Gate dari koneksi yang baru
+      // dipulihkan (status ON diturunkan, bukan disimpan bebas).
+      try {
+        if (threeRef.current.binding && threeRef.current.binding.settleGates) {
+          threeRef.current.binding.settleGates();
+          threeRef.current.binding.refreshOutputs();
+        }
+      } catch (e) { console.warn('[gate] settle setelah restore:', e && e.message); }
       // SISTEM METADATA INTERNAL: refresh semua meta setelah restore (undo/redo).
       try { refreshAllMeta(THREE, threeRef.current.blocks); } catch (e) {}
     };
@@ -22085,6 +22179,15 @@ Now you can apply Displacement for detailed effect.`);
   //   'anchor'    → terkunci / mulai jatuh
   //   'collision' → padat / TEMBUS (tidak bertumpuk, jatuh menembus lantai)
   //   'shadow'    → punya bayangan / tidak punya bayangan
+  // bab 324: port A/B sebuah Gate dibaca dari sistem Binding (kabel yang
+  // mencapai gate). Tanpa binding → kedua port false (input tak tersambung = 0),
+  // sehingga NOT tetap menghasilkan 1 = sumber listrik sah (keputusan pemilik).
+  const gatePortValues = (block, binding) => {
+    try {
+      if (binding && binding.gatePorts) return binding.gatePorts(block);
+    } catch (e) { /* jangan gagalkan evaluasi */ }
+    return { a: false, b: false, n: 0 };
+  };
   const setPhysicsOption = (kind, block, value) => {
     if (!block) return;
     if (kind === 'anchor') {
@@ -22110,6 +22213,23 @@ Now you can apply Displacement for detailed effect.`);
         toggleDelayLegacy(THREE, block, !!value, threeRef.current.binding);
         window.__setupDelayLegacy && window.__setupDelayLegacy(THREE, block, threeRef.current.binding);
       } catch (e) { console.warn('legacy toggle:', e); }
+    } else if (kind === 'gateMode') {
+      // bab 324: mode Gate = { op, not } (aturan minimal 1 op ditegakkan di
+      // clickGateMode/normalizeGateMode). Bangun ulang muka atas + evaluasi
+      // ulang sinyal keluaran Gate (indikator hijau = hasil logika).
+      const m = normalizeGateMode(value);
+      block.userData.gate = m;
+      try {
+        const ports = gatePortValues(block, threeRef.current.binding);
+        const out = evalGate(m.op, m.not, ports.a, ports.b, ports.n);   // n<=1 -> buffer
+        attachGateParts(THREE, block, m, out);
+        if (threeRef.current.binding) {
+          // Graf tidak berubah, tapi SELURUH rantai di belakang bisa berubah
+          // (mis. NOT ditambah: NAND tanpa input = 1). Settle dulu, lalu sebarkan.
+          threeRef.current.binding.settleGates();
+          threeRef.current.binding.setSignal(block, out);
+        }
+      } catch (e) { console.warn('gate mode:', e); }
     }
     if (threeRef.current && threeRef.current.recordHistory) threeRef.current.recordHistory();
   };

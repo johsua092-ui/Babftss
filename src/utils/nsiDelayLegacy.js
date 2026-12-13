@@ -110,22 +110,30 @@ export function createLegacyController({ delayHandle, bar, setSignalOut, getDela
 
   function finishHold() {
     const wasOn = holdColor === 'green';
+    // ⚠️ BUG LOOP TERUKUR (laporan pemilik 2026-12-13 "beberapa detik lalu mati"):
+    // dulu setSignalOut dipanggil SELAGI phase masih 'hold'. Gate membalas
+    // sinyal baru, balasan itu masuk ANTREAN, lalu hold ditutup tanpa
+    // memproses antrean itu (pengecekan queue terjadi sebelum balasan masuk).
+    // Akibatnya controller macet: sinyal berikutnya hanya membalik lastLevel,
+    // hold tidak pernah dimulai lagi -> loop mati setelah 1-2 putaran.
+    // BENAR: tutup hold DULU (fase idle, holdColor null), BARU kirim level
+    // keluar, lalu proses SELURUH antrean yang mungkin masuk sebagai balasan.
     phase = 'idle';
     t = 0;
+    holdColor = null;
     bar.hide();
     if (wasOn) {
-      setSignalOut(true);                  // ON selesai -> output ON terus
       delayHandle.setTint('green');        // penanda: sinyal sudah diteruskan
     } else {
-      setSignalOut(false);                 // OFF selesai -> output mati
       delayHandle.setTint(null);           // penanda hilang: kaca biru
     }
-    holdColor = null;
-    // Proses antrean berikutnya (bila ada).
-    if (queue.length) {
+    setSignalOut(wasOn);                   // ON/OFF selesai -> level keluar
+    // Proses antrean (termasuk balasan dari setSignalOut di atas).
+    while (queue.length) {
       const next = queue.shift();
       lastLevel = next;
       startHold(next);
+      if (phase === 'hold') break;          // hold baru sudah berjalan
     }
   }
 

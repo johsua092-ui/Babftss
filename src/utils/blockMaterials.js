@@ -225,6 +225,10 @@ export const BLOCK_LIBRARY = [
   { slug: 'lever',             name: 'Lever', label: 'Lever', roughness: 0.90, metalness: 0.0, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 3, nsiL3No: nsiL3No('Lever') },
   { slug: 'delay',            name: 'Delay', label: 'Delay', roughness: 0.90, metalness: 0.0, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 3, nsiL3No: nsiL3No('Delay'), unlocked: true },
   { slug: 'button',           name: 'Button', label: 'Button', roughness: 0.90, metalness: 0.0, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 3, nsiL3No: nsiL3No('Button') },
+  // bab 324: GATE (NSI L3 #48, database pemilik) — 1 x 0.75 x 1 studs.
+  // Gerbang logika: mode AND/OR/XOR + NOT (panel Property). Peran ganda
+  // (input & output) saat Binding. Material unlit vertex-color (pola Switch).
+  { slug: 'gate',             name: 'Gate', label: 'Gate', roughness: 0.90, metalness: 0.0, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 3, nsiL3No: nsiL3No('Gate') },
 ];
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -1033,6 +1037,11 @@ export function makeBlockMaterial(THREE, slug) {
     return makeCakeMaterials(THREE);
   }
   if (slug === 'button') {
+    return makeCakeMaterials(THREE);
+  }
+  // bab 324: GATE (NSI L3 #48) — vertex color murni (unlit); indikator dan
+  // simbol dibawa geometri anak, bukan material.
+  if (slug === 'gate') {
     return makeCakeMaterials(THREE);
   }
   if (def.glow) {

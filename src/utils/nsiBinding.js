@@ -18,6 +18,8 @@
 
 import { makeBindingWire, updateWireEnds, WIRE_CELL } from './bindingWire.js';
 import { getAuraMaterialFor } from './blockTint.js';
+// bab 324: logika Gate = satu sumber kebenaran di modul Gate (bukan salinan).
+import { evalGate as evalGateFn } from './nsiGate.js';
 
 export const BIND_ROLE_INPUT = 'input';
 export const BIND_ROLE_OUTPUT = 'output';
@@ -44,11 +46,12 @@ const ROLE_BY_SLUG = {
   door: BIND_ROLE_OUTPUT,        // NSI L2 #6 — output: buka/tutup lewat sinyal
   hatch: BIND_ROLE_OUTPUT,       // NSI L2 #7 — output: buka/tutup lewat sinyal
   locked_door: BIND_ROLE_OUTPUT, // NSI L3 #1 — output: buka/tutup lewat sinyal
+  gate: BIND_ROLE_BOTH,         // bab 324: NSI L3 #48 — gerbang logika (peran ganda)
 };
 
 // Daftar slug NSI BERPERAN GANDA. Diisi saat NSI-nya dirilis, contoh:
 //   'logic_gate', 'delay'
-export const DUAL_ROLE_SLUGS = new Set([]);
+export const DUAL_ROLE_SLUGS = new Set(['gate']);   // bab 324: Gate = logic gate
 
 // Istilah pemilik (konsisten dgn "transparannya 0 = padat" pada dudukan):
 // "transparansi 35%" (revisi pemilik 2026-11-29) = 35% TEMBUS PANDANG ⇒ opacity 0,65.
@@ -320,6 +323,14 @@ export function createBindingSystem(THREE, opts = {}) {
   // Tidak ada slug hardcode di sini → tidak ada tipe output baru yang
   // otomatis mewarisi bug ini.
   const inputStateReaders = [];   // fn(block) -> boolean | undefined
+  // ⚠️ BUG TERUKUR 2026-12-13: settle mengubah userData.gateOn lebih dulu,
+  // sehingga loop frame app tidak pernah melihat "perubahan" dan indikator
+  // TIDAK PERNAH dibangun ulang (DATA true tapi muka tetap OFF/hitam).
+  // Solusi pola existing: settle MEMBERI TAHU pemilik visual lewat callback.
+  const gateVisualFns = [];       // fn(gateBlock, mode, on)
+  function registerGateVisual(fn) {
+    if (typeof fn === 'function' && gateVisualFns.indexOf(fn) < 0) gateVisualFns.push(fn);
+  }
   function registerInputStateReader(fn) {
     if (typeof fn === 'function' && inputStateReaders.indexOf(fn) < 0) inputStateReaders.push(fn);
   }
@@ -422,7 +433,7 @@ export function createBindingSystem(THREE, opts = {}) {
     return !!(ud.isDoor || ud.isHatch || ud.isLockedDoor || ud.isSwitch
       || ud.isBigSwitch || ud.isLever || ud.isPumpkin
       || ud.isSmallTreasure || ud.isMediumTreasure || ud.isBigTreasure
-      || ud.isButton || ud.isDelay);
+      || ud.isButton || ud.isDelay || ud.isGate);
   }
 
   function readBlockState(block) {
@@ -473,7 +484,22 @@ export function createBindingSystem(THREE, opts = {}) {
     mesh.visible = enabled;   // kabel baru ikut aturan: hanya tampil saat tool aktif
     scene.add(mesh);
     const rec = { from: input, to: output, mesh, inputId: input.uuid, outputId: output.uuid };
+    // KOREKSI PEMILIK: sambungan TAK TERBATAS. Untuk Gate, port disimpan per
+    // kabel (A/B bergantian) supaya memutus satu kabel tidak menggeser port lain.
+    if (output.userData && output.userData.isGate) {
+      // port dihitung dari jumlah kabel yang SUDAH ada (kabel ini belum masuk).
+      let nAda = 0;
+      for (const w of wires) if (w.outputId === output.uuid) nAda++;
+      rec.port = (nAda % 2 === 0) ? 'A' : 'B';
+    }
     wires.push(rec);
+    // ⚠️ LOOP DELAY (laporan pemilik 2026-12-13): Delay bekerja dari TRANSISI
+    // sinyal. Bila kabel disambung saat input sudah ON, tidak ada transisi yang
+    // pernah dikirim -> Delay tidak pernah menangkap -> loop tidak berputar.
+    // Menyambung kabel berarus = transisi naik (seperti dunia nyata).
+    try { notifyInputEdges(input, gateLihat(input)); } catch (e) {}
+    // BAB 324: kabel baru bisa mengubah masukan Gate → evaluasi ulang segera.
+    try { settleGates(); } catch (e) {}
     return rec;
   }
 
@@ -521,17 +547,29 @@ export function createBindingSystem(THREE, opts = {}) {
     }
     const _t1 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     // FASE 2 (mesh): baru buat kabel setelah rencana graf final.
+    let _portFixed = false;
     for (const [ni, no, w] of pairs) {
-      startWire(ni, no);
+      const rec = startWire(ni, no);
+      // port Gate ikut tersalin 1:1 dari kabel sumber (struktur dipertahankan);
+      // tanpa ini, clone dengan banyak kabel bisa menukar A/B.
+      if (rec && w.port && no.userData && no.userData.isGate) { rec.port = w.port; _portFixed = true; }
       // Status saklar ikut: clone INPUT yang ON tetap ON.
       if (signals.has(w.inputId)) signals.set(ni.uuid, signals.get(w.inputId));
     }
+    if (_portFixed) { try { settleGates(); } catch (e) {} }
     if (pairs.length) refreshOutputs();
     return { copied: pairs.length, cut, total: snapshot.length, adopted, msGraph: +(_t1 - _t0).toFixed(2) };
   }
 
   /** Status gabungan output: OR dari SEMUA input yang terhubung (kontrak logika). */
   function outputOnFor(outputId) {
+    // BAB 324: Gate punya 2 input (A, B) + logika sendiri, BUKAN OR biasa.
+    const gateBlk = gateBlockById(outputId);
+    if (gateBlk && gateBlk.userData && gateBlk.userData.isGate) {
+      const p = gatePorts(gateBlk);
+      const m = gateBlk.userData.gate || { op: 'AND', not: false };
+      return evalGateFn(m.op, m.not, p.a, p.b, p.n);   // n<=1 -> buffer
+    }
     for (const w of wires) {
       if (w.outputId !== outputId) continue;
       // BAB 299: status dibaca efektif (peta → blok) supaya input hasil
@@ -686,6 +724,11 @@ export function createBindingSystem(THREE, opts = {}) {
     signals.set(inputBlock.uuid, !!on);
     // Setiap perubahan sinyal per-input diteruskan ke blok BUTA (mis. Delay).
     try { notifyInputEdges(inputBlock, !!on); } catch (e) {}
+    // ⚠️ URUTAN PENTING (bug pemilik 2026-12-13): Gate harus dievaluasi DULU
+    // (seluruh rantai, banyak tick) SEBELUM output disebar. Kalau disebar dulu,
+    // gerbang di belakang membaca nilai lama, dan karena tidak ada perubahan
+    // berikutnya ia tak pernah update ("nyala terus" / "tidak nyala").
+    try { settleGates(); } catch (e) {}
     // LOGIKA GABUNGAN: sebuah output menyala bila MINIMAL SATU input-nya ON
     // (OR). Sebelum fix: toggle tiap saklar menimpa output → 2 saklar ke 1
     // bohlam membuat bohlam ikut mati walau saklar lain masih ON.
@@ -698,6 +741,118 @@ export function createBindingSystem(THREE, opts = {}) {
 
   function signalOf(inputBlock) {
     return effectiveSignal(inputBlock);
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // BAB 324 + KOREKSI PEMILIK (2026-12-13) — GATE 2 PORT, SAMBUNGAN TAK
+  // TERBATAS. Aturan mutlak pemilik: "sambungan kabel input dan output tak
+  // terbatas bagi SEMUA NSI mechanical" → Gate TIDAK boleh menolak kabel.
+  //  • Setiap kabel menyimpan port-nya sendiri (`w.port = 'A' | 'B'`).
+  //    Kabel 1 → A, kabel 2 → B, kabel 3+ → A/B bergantian. Karena port
+  //    DISIMPAN PER KABEL, memutus kabel A tidak pernah menggeser B
+  //    (persis aturan BAB 258).
+  //  • Nilai port = OR dari SEMUA kabel yang menempati port itu (multi-input
+  //    sah, seperti outputOnFor untuk bohlam).
+  //  • Tanpa kabel = false (kecuali NOT: input 0 → 1 = sumber listrik SAH,
+  //    keputusan pemilik).
+  // ══════════════════════════════════════════════════════════════════════
+  function assignGatePort(gateBlock) {
+    let n = 0;
+    for (const w of wires) if (w.outputId === gateBlock.uuid) n++;
+    return (n % 2 === 0) ? 'A' : 'B';
+  }
+
+  /** Cari blok Gate dari daftar blok app (bukan `items` yang hanya berisi
+   *  blok ber-border). ⚠️ TERUKUR: memakai `items` saja membuat Gate yang baru
+   *  ditempatkan / belum di-reconcile TIDAK PERNAH dievaluasi. */
+  function gateBlockById(id) {
+    for (const b of getBlocks()) {
+      if (b && b.uuid === id) return (b.userData && b.userData.isGate) ? b : null;
+    }
+    return null;
+  }
+
+  // ⚠️ BUG PEMILIK 2026-12-13 TERUKUR: gerbang di belakang NAND/NOR/XNOR tidak
+  // nyala. AKAR: nilai sumber dibaca dari `signals` (basi) padahal Gate punya
+  // keluaran hasil logika sendiri. Sekarang blok yang punya keadaan turunan
+  // (Gate) dibaca SEGAR dari hasil logikanya; blok lain tetap dari peta.
+  function gateLihat(blk) {
+    // Gate dibaca SEGAR dari hasil logikanya; blok lain (termasuk Delay, yang
+    // meneruskan level lewat setSignal) dibaca dari peta sinyal.
+    if (blk && blk.userData && blk.userData.isGate) return blk.userData.gateOn === true;
+    return effectiveSignal(blk);
+  }
+
+  function gatePorts(gateBlock) {
+    if (!gateBlock) return { a: false, b: false, n: 0 };
+    let a = false, b = false, n = 0;
+    for (const w of wires) {
+      if (w.outputId !== gateBlock.uuid) continue;
+      n++;
+      const v = w.from ? gateLihat(w.from) : signals.get(w.inputId) === true;
+      if (w.port === 'B') { if (v) b = true; } else { if (v) a = true; }
+    }
+    return { a, b, n };
+  }
+
+  /** Evaluasi ulang SEMUA Gate (settle simultan, Jacobi; maks min(2N+2,64)
+   *  tick). Osilasi → tahan nilai terakhir, kembalikan { stable:false }.
+   *  Settle dipanggil setiap perubahan (sinyal, kabel, mode, clone, undo). */
+  function settleGates() {
+    const gates = [];
+    const seen = new Set();
+    for (const blk of getBlocks()) {
+      if (blk && blk.userData && blk.userData.isGate && !seen.has(blk.uuid)) {
+        seen.add(blk.uuid); gates.push(blk);
+      }
+    }
+    if (!gates.length) return { stable: true, ticks: 0 };
+    const maxTicks = Math.min(2 * gates.length + 2, 64);
+
+    const hitung = () => gates.map((g) => {
+      const m = g.userData.gate || { op: 'AND', not: false };
+      const p = gatePorts(g);
+      return { g, v: evalGateFn(m.op, m.not, p.a, p.b, p.n) };   // n<=1 -> buffer
+    });
+
+    /** Terapkan satu langkah: tulis peta dulu, ubah data, baru sebar. */
+    const terapkan = (next) => {
+      for (const { g, v } of next) signals.set(g.uuid, v);
+      let changed = false;
+      for (const { g, v } of next) {
+        if (g.userData.gateOn !== v) { g.userData.gateOn = v; changed = true; }
+      }
+      if (!changed) return false;
+      for (const { g, v } of next) {
+        const gm = g.userData.gate || { op: 'AND', not: false };
+        for (let i = 0; i < gateVisualFns.length; i++) {
+          try { gateVisualFns[i](g, gm, v); } catch (e) {}
+        }
+        for (const w of wires) {
+          if (w.inputId === g.uuid && w.to) {
+            try { applyOutput(w.to, outputOnFor(w.outputId)); } catch (e) {}
+          }
+        }
+      }
+      return true;
+    };
+
+    // ⚠️ LOOP / CLOCK (laporan pemilik 2026-12-13 "loop tidak berkedip"):
+    // loop NOT tidak punya titik tetap. Dulu settle berhenti di batas tick
+    // dengan paritas yang SAMA tiap panggilan -> tidak pernah berubah.
+    // Sekarang: deteksi siklus (keadaan berulang). Bila bersiklus, maju SATU
+    // langkah lalu berhenti -> tiap frame keadaan berganti = BERKEDIP.
+    const kunjungan = new Map();
+    for (let tick = 0; tick < maxTicks; tick++) {
+      const kunci = gates.map((g) => (g.userData.gateOn ? '1' : '0')).join('');
+      if (kunjungan.has(kunci)) {
+        terapkan(hitung());            // satu langkah supaya berkedip
+        return { stable: false, oscillating: true, ticks: tick };
+      }
+      kunjungan.set(kunci, tick);
+      if (!terapkan(hitung())) return { stable: true, ticks: tick };
+    }
+    return { stable: false, ticks: maxTicks };
   }
 
   function isConnectedInput(block) {
@@ -722,6 +877,9 @@ export function createBindingSystem(THREE, opts = {}) {
           for (const m of mats) { if (m.map) m.map.dispose(); m.dispose(); }
         }
         wires.splice(i, 1);
+        // graf berubah -> Gate wajib dievaluasi ulang (port A/B bergeser,
+        // jumlah kabel turun dari 2 ke 1 = kembali ke buffer).
+        try { settleGates(); } catch (e) {}
         return true;
       }
     }
@@ -1019,6 +1177,7 @@ export function createBindingSystem(THREE, opts = {}) {
     // Logic Gate yang berperan ganda): output yang kehilangan SEMUA input-nya
     // WAJIB menerima transisi ON -> OFF, bukan dibiarkan "ON abadi".
     if (removedAny) {
+      try { settleGates(); } catch (e) {}
       try {
         const stillFed = new Set();
         for (const w of wires) stillFed.add(w.outputId);
@@ -1134,7 +1293,7 @@ export function createBindingSystem(THREE, opts = {}) {
       const sig = signals.has(w.inputId)
         ? !!signals.get(w.inputId)
         : (w.from ? effectiveSignal(w.from) : false);
-      out.push({ inputIndex: ii, outputIndex: oi, signal: sig });
+      out.push({ inputIndex: ii, outputIndex: oi, signal: sig, port: w.port || null });
     }
     return out;
   }
@@ -1149,7 +1308,9 @@ export function createBindingSystem(THREE, opts = {}) {
       const inp = blocks[e.inputIndex];
       const out = blocks[e.outputIndex];
       if (!inp || !out) continue;
-      startWire(inp, out);
+      const _rec = startWire(inp, out);
+      // port Gate ikut tersimpan: undo/redo tidak boleh menukar A/B
+      if (_rec && e.port && out.userData && out.userData.isGate) _rec.port = e.port;
       if (typeof e.signal === 'boolean') signals.set(inp.uuid, e.signal);
     }
     // ⚠️ BUG TERUKUR (2026-12-07): refreshOutputs di bawah MEMICU driver dan
@@ -1177,7 +1338,8 @@ export function createBindingSystem(THREE, opts = {}) {
     enable, disable, hover, click, toggleSwitch, setSignal, signalOf, isConnectedInput,
     registerOutputDriver, registerInputEdge, update, dispose, resetWires, refreshOutputs,
     selectFromBox, selectRoleFromBox, clearPendingSelection, selectionInfo,
-    clearAllBindings, cloneConnections, registerInputStateReader,
+    clearAllBindings, cloneConnections, registerInputStateReader, registerGateVisual,
+    settleGates, gatePorts,
     serializeConnections, restoreConnections, reconcileBlocks,
     get enabled() { return enabled; },
     get wireCount() { return wires.length; },

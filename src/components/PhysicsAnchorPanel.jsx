@@ -28,6 +28,9 @@
 import { useState, useEffect } from 'react';
 import { toast } from 'sonner';
 import { Check } from 'lucide-react';
+// bab 324: aturan mode Gate (normalisasi, klik = pindah/toggle) = satu sumber
+// kebenaran di modul Gate, BUKAN logika terpisah di panel.
+import { normalizeGateMode, clickGateMode } from '../utils/nsiGate.js';
 
 const ACCENT = '#f59e0b';
 const ACCENT_GREEN = '#22C55E';   // aksen hijau terang (tombol Transparency)
@@ -87,18 +90,29 @@ function SelectAllButton({ onSelectAll }) {
   );
 }
 
-/** Delay duration control (NSI L3 #45) — slider 1..10 detik. */
-function DelayDurationRow({ block, onChange }) {
-  const initial = parseFloat((block && block.userData && block.userData.dl && block.userData.dl.delaySec) || 1);
+/**
+ * Delay duration control (NSI L3 #45) untuk SATU atau BANYAK Delay terpilih.
+ * Perintah pemilik 2026-12-13: bila banyak Delay terpilih, baris ini WAJIB
+ * tetap muncul; status campuran ditampilkan "?"; menyimpan berlaku SERENTAK
+ * ke semua Delay terpilih.
+ */
+function DelayDurationRow({ blocks, onChange, onMultiChange }) {
+  const list = blocks || [];
+  const nilai = list.map((b) => parseFloat((b && b.userData && b.userData.dl && b.userData.dl.delaySec) || 1));
+  const sama = nilai.length > 0 && nilai.every((v) => v === nilai[0]);
+  const nilaiTampil = sama ? nilai[0] : null;
+  // tanda tangan stabil: berubah hanya bila blok/nilai berubah, BUKAN saat user
+  // mengetik di modal (kalau tidak, ketikan langsung di-reset tiap render).
+  const sig = list.map((b, i) => (b && b.uuid) + ':' + nilai[i]).join('|');
   const [showModal, setShowModal] = useState(false);
-  const [localSec, setLocalSec] = useState(initial);
-  const [savedSec, setSavedSec] = useState(initial);
-  
+  const [localSec, setLocalSec] = useState(nilaiTampil == null ? '' : nilaiTampil);
+  const [savedSec, setSavedSec] = useState(nilaiTampil);
+
   useEffect(() => {
-    const v = parseFloat((block && block.userData && block.userData.dl && block.userData.dl.delaySec) || 1);
-    setLocalSec(v);
+    const v = sama ? nilai[0] : null;
+    setLocalSec(v == null ? '' : v);
     setSavedSec(v);
-  }, [block]);
+  }, [sig]);
 
   const handleSave = () => {
     let v = parseFloat(localSec);
@@ -108,9 +122,15 @@ function DelayDurationRow({ block, onChange }) {
     v = Math.round(v * 100) / 100;
     setLocalSec(v);
     setSavedSec(v);
-    if (onChange) onChange('delaySec', block, v);
+    // SERENTAK ke semua Delay terpilih (aturan pemilik).
+    if (onMultiChange && list.length > 1) onMultiChange('delaySec', v);
+    else if (onChange && list[0]) onChange('delaySec', list[0], v);
     setShowModal(false);
-    try { toast.success(`Delay time diset ke ${v.toFixed(2)} detik`); } catch (e) {}
+    try {
+      toast.success(list.length > 1
+        ? `Delay time ${v.toFixed(2)} detik diset ke ${list.length} Delay`
+        : `Delay time diset ke ${v.toFixed(2)} detik`);
+    } catch (e) {}
   };
 
   return (
@@ -119,7 +139,7 @@ function DelayDurationRow({ block, onChange }) {
         type="button"
         onClick={() => setShowModal(true)}
         style={{
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
           padding: '7px 9px', borderRadius: 9, cursor: 'pointer', width: '100%',
           backgroundColor: 'rgba(30,41,59,0.5)', border: '1px solid rgba(216,168,63,0.35)',
           transition: 'all 0.15s ease',
@@ -128,8 +148,17 @@ function DelayDurationRow({ block, onChange }) {
         <span style={{ fontFamily: 'Inter, sans-serif', fontSize: 12, fontWeight: 600, color: TEXT_PRIMARY }}>
           Delay Time
         </span>
-        <span style={{ fontFamily: 'Orbitron, sans-serif', fontSize: 12, fontWeight: 700, color: '#D8A83F' }}>
-          {savedSec.toFixed(2)} detik
+        {/* Nilai di area angka detik, RATA TENGAH (perintah pemilik 2026-12-13).
+            Campur -> "???" supaya jelas bukan angka tertentu. */}
+        <span style={{
+          flex: 1, textAlign: 'center', padding: '0 10px', minWidth: 0,
+          // "???" bergerombol rapat -> beri renggang antar tanda tanya
+          // (perintah pemilik 2026-12-13: "kasih gap kanan kiri biar lega").
+          letterSpacing: savedSec == null ? '0.35em' : 'normal',
+          fontFamily: 'Orbitron, sans-serif', fontSize: 12, fontWeight: 700, color: '#D8A83F',
+          whiteSpace: 'nowrap',
+        }}>
+          {savedSec == null ? '???' : savedSec.toFixed(2) + ' detik'}
         </span>
       </button>
 
@@ -178,9 +207,10 @@ function DelayDurationRow({ block, onChange }) {
             </div>
             <div style={{ fontFamily: 'Inter, sans-serif', fontSize: 10, lineHeight: 1.4, color: TEXT_SECONDARY }}>
               Min: 0.05 detik | Max: 10.00 detik
+              {list.length > 1 && ' | Berlaku SERENTAK ke ' + list.length + ' Delay terpilih'}
             </div>
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 4 }}>
-              <button onClick={() => { setLocalSec(savedSec); setShowModal(false); try { toast.info('Perubahan dibatalkan'); } catch (e) {} }} style={{ flex: 1, padding: '6px 12px', borderRadius: 6, border: 'none', backgroundColor: '#334155', color: TEXT_PRIMARY, cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>
+              <button onClick={() => { setLocalSec(savedSec == null ? '' : savedSec); setShowModal(false); try { toast.info('Perubahan dibatalkan'); } catch (e) {} }} style={{ flex: 1, padding: '6px 12px', borderRadius: 6, border: 'none', backgroundColor: '#334155', color: TEXT_PRIMARY, cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>
                 Batal
               </button>
               <button onClick={handleSave} style={{ flex: 1, padding: '6px 12px', borderRadius: 6, border: 'none', backgroundColor: '#D8A83F', color: '#0e1420', cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>
@@ -278,6 +308,23 @@ export default function PhysicsAnchorPanel({
   const delayTargets = hasTarget ? targets.filter((b) => b && b.userData && b.userData.isDelay) : [];
   const legacyVals = delayTargets.map((b) => !!(b.userData.dl && b.userData.dl.legacy));
   const curLegacy = delayTargets.length ? triState(legacyVals) : 'off';
+
+  // ── KHUSUS GATE (bab 324): 4 tombol AND/OR/XOR/NOT, urutan mengikat. ──
+  // Aturan pemilik: AND/OR/XOR minimal satu selalu aktif (klik = PINDAH mode),
+  // NOT hanya gabungan tambahan (tidak pernah berdiri sendiri).
+  const gateTargets = hasTarget ? targets.filter((b) => b && b.userData && b.userData.isGate) : [];
+  const gateModes = gateTargets.map((b) => normalizeGateMode(b.userData.gate));
+  const gateOp = gateModes.length
+    ? (gateModes.every((m) => m.op === gateModes[0].op) ? gateModes[0].op : 'mixed') : null;
+  const gateNot = gateModes.length
+    ? (gateModes.every((m) => m.not === gateModes[0].not) ? gateModes[0].not : 'mixed') : false;
+  const clickGate = (which) => {
+    if (!gateTargets.length || !onMultiChange) return;
+    gateTargets.forEach((b) => {
+      const next = clickGateMode(b.userData.gate, which);
+      onMultiChange('gateMode', next);
+    });
+  };
 
   const hintAnchorMixed = 'Nilai campur — klik untuk paksa seluruhnya ANKOR ON.';
   const hintCollisionMixed = 'Nilai campur — klik untuk paksa seluruhnya TABRAKAN ON.';
@@ -379,8 +426,59 @@ export default function PhysicsAnchorPanel({
             accent="#D8A83F"
           />
         )}
-        {single && target && target.userData && target.userData.isDelay && (
-          <DelayDurationRow block={target} onChange={onChange} />
+        {/* Delay Time: muncul untuk SATU atau BANYAK Delay terpilih
+            (perintah pemilik 2026-12-13: jangan hilang saat multi-select). */}
+        {delayTargets.length > 0 && (
+          <DelayDurationRow blocks={delayTargets} onChange={onChange} onMultiChange={onMultiChange} />
+        )}
+
+        {/* ── KHUSUS GATE (bab 324): 4 tombol mode, URUTAN MENGIKAT ──
+            AND, OR, XOR, NOT. AND/OR/XOR = PINDAH mode (minimal satu aktif,
+            tidak bisa dicabut). NOT = gabungan tambahan (tidak pernah
+            sendirian). Warna: hijau = aktif, abu = tidak aktif. */}
+        {gateTargets.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{
+              fontFamily: 'Inter, sans-serif', fontSize: 10, fontWeight: 700,
+              letterSpacing: 0.8, color: TEXT_SECONDARY, paddingLeft: 2,
+            }}>LOGIC MODE</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6 }}>
+              {['AND', 'OR', 'XOR', 'NOT'].map((which) => {
+                const aktif = which === 'NOT' ? gateNot === true : gateOp === which;
+                const campur = which === 'NOT' ? gateNot === 'mixed' : gateOp === 'mixed';
+                return (
+                  <button
+                    key={which}
+                    type="button"
+                    onClick={() => clickGate(which)}
+                    aria-pressed={aktif}
+                    aria-label={which}
+                    style={{
+                      padding: '7px 6px', borderRadius: 9, cursor: 'pointer',
+                      fontFamily: 'Orbitron, sans-serif', fontSize: 11, fontWeight: 800,
+                      letterSpacing: 0.6,
+                      color: aktif ? '#0e1420' : (campur ? '#f59e0b' : TEXT_SECONDARY),
+                      backgroundColor: aktif ? '#22C55E'
+                        : (campur ? 'rgba(245,158,11,0.18)' : 'rgba(30,41,59,0.5)'),
+                      border: `1px solid ${aktif ? '#22C55E'
+                        : (campur ? 'rgba(245,158,11,0.5)' : 'rgba(148,163,184,0.25)')}`,
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    {which}
+                  </button>
+                );
+              })}
+            </div>
+            <div style={{
+              fontFamily: 'Inter, sans-serif', fontSize: 10, lineHeight: 1.4,
+              color: TEXT_SECONDARY, paddingLeft: 2,
+            }}>
+              {gateOp === 'mixed' || gateNot === 'mixed'
+                ? 'Nilai campur antar Gate terpilih — klik untuk menyeragamkan.'
+                : `Mode: ${gateOp}${gateNot === true ? ' + NOT' : ''} (klik AND/OR/XOR = pindah, NOT = tambahan)`}
+            </div>
+          </div>
         )}
 
         {/* Transparency — BUKAN checkbox: tombol yang membuka jendela baru

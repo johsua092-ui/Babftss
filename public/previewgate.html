@@ -1,0 +1,75 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Preview Gate</title>
+<style>html,body{margin:0;background:#1b2028;overflow:hidden}canvas{display:block}</style>
+</head>
+<body>
+<script type="module">
+// Halaman preview Gate (lokal, untuk verifikasi visual & brainstorming Claude).
+// SATU sudut per gambar, resolusi tinggi, memakai geometri ASLI nsiGate.js.
+import * as THREE from '/node_modules/three/build/three.module.js';
+import { makeGateGeometry } from '/src/utils/nsiGate.js';
+
+const params = new URLSearchParams(location.search);
+const mode = { op: (params.get('op') || 'AND').toUpperCase(), not: params.get('not') === '1' };
+const on = params.get('on') === '1';
+const view = params.get('view') || 'iso';
+
+const W = 900, H = 900;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(W, H);
+renderer.setPixelRatio(1);
+renderer.setClearColor(0x1b2028, 1);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1b2028);
+// kamera dibuat di bawah (ortho untuk tampilan sejajar sumbu, perspektif untuk iso)
+scene.add(new THREE.AmbientLight(0xffffff, 1.5));
+const d1 = new THREE.DirectionalLight(0xffffff, 1.6); d1.position.set(2, 4, 2);
+const d2 = new THREE.DirectionalLight(0xffffff, 0.7); d2.position.set(-2, 2, -2);
+scene.add(d1, d2);
+
+const geo = makeGateGeometry(THREE, mode, on);
+const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }));
+scene.add(mesh);
+
+// grid acuan 1 kotak = 1 block, DITURUNKAN jauh di bawah objek (anti z-fighting)
+const grid = new THREE.GridHelper(6, 12, 0x4a5566, 0x2e3644);
+grid.position.y = -0.60;
+scene.add(grid);
+
+const dirs = {
+  iso:      [0.85, 0.72, 0.85],
+  iso2:     [-0.8, 0.55, 0.85],
+  top:      [0.0001, 1, 0.0001],
+  front:    [0, 0.12, 1],
+  back:     [0, 0.12, -1],
+  left:     [-1, 0.2, 0.0001],
+  right:    [1, 0.2, 0.0001],
+  under:    [0.35, -0.55, 0.75],   // bawah-depan: kaki & bodi gelap terlihat
+  // SAMPING MURNI (laporan pemilik "dari samping melenceng") — kamera
+  // ORTHOGRAFIS sejajar sumbu, tanpa perspektif yang mendistorsi tinggi.
+  side:     [1, 0, 0.0001],
+  side2:    [-1, 0, 0.0001],
+  frontflat:[0, 0, 1],
+};
+const d = dirs[view] || dirs.iso;
+const isOrtho = (view === 'side' || view === 'side2' || view === 'frontflat' || view === 'top');
+// kamera: ortho untuk tampilan sejajar sumbu (jujur, tanpa distorsi perspektif)
+const camera = isOrtho
+  ? new THREE.OrthographicCamera(-0.42, 0.42, 0.42, -0.42, 0.01, 100)
+  : new THREE.PerspectiveCamera(28, 1, 0.01, 100);
+const dist = 4;
+camera.position.set(d[0], d[1], d[2]).normalize().multiplyScalar(dist);
+camera.lookAt(0, 0, 0);
+camera.aspect = W / H; camera.updateProjectionMatrix();
+renderer.render(scene, camera);
+
+geo.computeBoundingBox();
+const size = geo.boundingBox.getSize(new THREE.Vector3());
+window.__META = { mode, on, view, bbox: size.toArray() };
+window.__READY = true;
+</script>
+</body>
+</html>
