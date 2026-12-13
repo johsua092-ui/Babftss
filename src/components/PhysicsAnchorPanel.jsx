@@ -309,6 +309,16 @@ export default function PhysicsAnchorPanel({
   const legacyVals = delayTargets.map((b) => !!(b.userData.dl && b.userData.dl.legacy));
   const curLegacy = delayTargets.length ? triState(legacyVals) : 'off';
 
+  // ── KHUSUS DISPLAY (bab 325): tombol Additive. ──
+  const displayTargets = hasTarget ? targets.filter((b) => b && b.userData && b.userData.isDisplay) : [];
+  const additiveVals = displayTargets.map((b) => !!(b.userData.display && b.userData.display.additive));
+  const curAdditive = displayTargets.length ? triState(additiveVals) : 'off';
+  const toggleAdditive = () => {
+    if (!displayTargets.length || !onMultiChange) return;
+    const next = curAdditive === 'mixed' || curAdditive === 'off';
+    displayTargets.forEach((b) => onMultiChange('displayAdditive', next));
+  };
+
   // ── KHUSUS GATE (bab 324): 4 tombol AND/OR/XOR/NOT, urutan mengikat. ──
   // Aturan pemilik: AND/OR/XOR minimal satu selalu aktif (klik = PINDAH mode),
   // NOT hanya gabungan tambahan (tidak pernah berdiri sendiri).
@@ -430,6 +440,19 @@ export default function PhysicsAnchorPanel({
             (perintah pemilik 2026-12-13: jangan hilang saat multi-select). */}
         {delayTargets.length > 0 && (
           <DelayDurationRow blocks={delayTargets} onChange={onChange} onMultiChange={onMultiChange} />
+        )}
+
+        {/* ── KHUSUS DISPLAY (bab 325): Additive ── */}
+        {displayTargets.length > 0 && (
+          <OptionRow
+            label="Additive"
+            state={curAdditive}
+            onToggle={toggleAdditive}
+            hintOn="Additive aktif — Display HITAM; selama sinyal ON ia menyalin warna sumber (campuran aditif), OFF langsung hitam."
+            hintOff="Mode biasa — Display menyalin warna sumber sekali lalu permanen."
+            hintMixed="Nilai campur — klik untuk paksa seluruh Display terpilih ke Additive ON."
+            accent="#22C55E"
+          />
         )}
 
         {/* ── KHUSUS GATE (bab 324): 4 tombol mode, URUTAN MENGIKAT ──

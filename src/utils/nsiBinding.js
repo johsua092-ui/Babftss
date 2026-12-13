@@ -20,6 +20,7 @@ import { makeBindingWire, updateWireEnds, WIRE_CELL } from './bindingWire.js';
 import { getAuraMaterialFor } from './blockTint.js';
 // bab 324: logika Gate = satu sumber kebenaran di modul Gate (bukan salinan).
 import { evalGate as evalGateFn } from './nsiGate.js';
+import { terimaSinyalDisplay } from './nsiDisplay.js';
 
 export const BIND_ROLE_INPUT = 'input';
 export const BIND_ROLE_OUTPUT = 'output';
@@ -47,6 +48,7 @@ const ROLE_BY_SLUG = {
   hatch: BIND_ROLE_OUTPUT,       // NSI L2 #7 — output: buka/tutup lewat sinyal
   locked_door: BIND_ROLE_OUTPUT, // NSI L3 #1 — output: buka/tutup lewat sinyal
   gate: BIND_ROLE_BOTH,         // bab 324: NSI L3 #48 — gerbang logika (peran ganda)
+  display_block: BIND_ROLE_OUTPUT, // bab 325: NSI L3 #47 — output: menyalin warna
 };
 
 // Daftar slug NSI BERPERAN GANDA. Diisi saat NSI-nya dirilis, contoh:
@@ -467,6 +469,14 @@ export function createBindingSystem(THREE, opts = {}) {
   }
 
   /** Status efektif: peta dulu, lalu blok (adopsi otomatis). */
+  /** Level NYATA blok saat ini (untuk sinkronisasi per frame). */
+  function getSourceLevel(block) {
+    if (!block) return undefined;
+    const ud = block.userData || {};
+    if (ud.isGate) return gateLihat(block);
+    return adoptSignal(block);
+  }
+
   function effectiveSignal(block) {
     if (!block) return false;
     if (signals.has(block.uuid)) return !!signals.get(block.uuid);
@@ -591,7 +601,33 @@ export function createBindingSystem(THREE, opts = {}) {
     return null;
   }
 
-  function applyOutput(block, on) {
+  /** Sumber ON PERTAMA (urutan kabel) untuk sebuah output = pemenang salin
+   *  warna (skenario 1 atasan: "yang disambung pertama itulah yang dicopy"). */
+  function sumberAktifPertama(outputId) {
+    const kandidat = [];
+    for (let i = 0; i < wires.length; i++) {
+      const w = wires[i];
+      if (w.outputId !== outputId || !w.from) continue;
+      if (!gateLihat(w.from)) continue;
+      kandidat.push({ i, blk: w.from });
+    }
+    kandidat.sort((a, b) => a.i - b.i);
+    return kandidat[0] || null;
+  }
+
+  function applyOutput(block, on, sumber) {
+    // ── bab 325: DISPLAY BLOCK — output khusus yang MENYALIN WARNA ──
+    // Bukan lampu: tidak boleh dapat glow/aura/PointLight (guard interaktif di
+    // bawah sudah menanganinya), tetapi butuh aksi sendiri per sinyal.
+    if (block && block.userData && block.userData.isDisplay) {
+      const ud = block.userData;
+      try {
+        terimaSinyalDisplay(THREE, block, !!on, sumber || ud.__displaySumber,
+          Date.now(), { urutan: ud.__displayUrutan || 0 });
+      } catch (e) {}
+      lastOutOn.set(block.uuid, !!on);
+      return;
+    }
     // ── OUTPUT BER-DRIVER (bab 320): Door / Hatch / Locked Door, dan SEMUA
     //    output non-bohlam masa depan (daya gerak, terbang, dll). ──
     // Dijalankan SEBELUM logika bohlam. Bila blok punya driver, driver yang
@@ -716,7 +752,10 @@ export function createBindingSystem(THREE, opts = {}) {
     for (const [id, blk] of outputs) {
       if (!outs.has(id)) outs.set(id, blk);
     }
-    for (const [outId, outBlock] of outs) applyOutput(outBlock, outputOnFor(outId));
+    for (const [outId, outBlock] of outs) {
+      const src = sumberAktifPertama(outId);
+      applyOutput(outBlock, outputOnFor(outId), src && src.blk);
+    }
   }
 
   /** Teruskan status sinyal EKSPLISIT dari app (bukan dari sw.on yang tak pernah diubah). */
@@ -736,7 +775,10 @@ export function createBindingSystem(THREE, opts = {}) {
     for (const w of wires) {
       if (!outs.has(w.outputId)) outs.set(w.outputId, w.to);
     }
-    for (const [outId, outBlock] of outs) applyOutput(outBlock, outputOnFor(outId));
+    for (const [outId, outBlock] of outs) {
+      const src = sumberAktifPertama(outId);
+      applyOutput(outBlock, outputOnFor(outId), src && src.blk);
+    }
   }
 
   function signalOf(inputBlock) {
@@ -830,7 +872,7 @@ export function createBindingSystem(THREE, opts = {}) {
         }
         for (const w of wires) {
           if (w.inputId === g.uuid && w.to) {
-            try { applyOutput(w.to, outputOnFor(w.outputId)); } catch (e) {}
+            try { applyOutput(w.to, outputOnFor(w.outputId), g); } catch (e) {}
           }
         }
       }
@@ -1338,6 +1380,9 @@ export function createBindingSystem(THREE, opts = {}) {
     enable, disable, hover, click, toggleSwitch, setSignal, signalOf, isConnectedInput,
     registerOutputDriver, registerInputEdge, update, dispose, resetWires, refreshOutputs,
     selectFromBox, selectRoleFromBox, clearPendingSelection, selectionInfo,
+    // bab 325: level NYATA sebuah blok untuk konsumen yang perlu membaca ulang
+    // tiap frame (Display). Bukan peta basi: Gate dibaca dari data segarnya.
+    getSourceLevel,
     clearAllBindings, cloneConnections, registerInputStateReader, registerGateVisual,
     settleGates, gatePorts,
     serializeConnections, restoreConnections, reconcileBlocks,

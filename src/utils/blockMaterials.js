@@ -229,6 +229,9 @@ export const BLOCK_LIBRARY = [
   // Gerbang logika: mode AND/OR/XOR + NOT (panel Property). Peran ganda
   // (input & output) saat Binding. Material unlit vertex-color (pola Switch).
   { slug: 'gate',             name: 'Gate', label: 'Gate', roughness: 0.90, metalness: 0.0, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 3, nsiL3No: nsiL3No('Gate') },
+  // bab 325: DISPLAY BLOCK (NSI L3 #47) — kubus 4x4 ubin per sisi. NSI khusus:
+  // BERUBAH JADI SI (bisa di-scale) + peran OUTPUT mechanical (menyalin warna).
+  { slug: 'display_block',    name: 'Display Block', label: 'Display Block', roughness: 0.90, metalness: 0.0, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 3, nsiL3No: nsiL3No('Display Block') },
 ];
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -1043,6 +1046,14 @@ export function makeBlockMaterial(THREE, slug) {
   // simbol dibawa geometri anak, bukan material.
   if (slug === 'gate') {
     return makeCakeMaterials(THREE);
+  }
+  // bab 325: DISPLAY BLOCK — vertex color murni (ubin + seam dibawa geometri).
+  if (slug === 'display_block') {
+    // DoubleSide: kubus berlapis (dasar + ubin) tidak boleh ada sisi yang hilang
+    // karena winding, apa pun sudut pandangnya.
+    const mtl = makeCakeMaterials(THREE);
+    mtl.side = THREE.DoubleSide;
+    return mtl;
   }
   if (def.glow) {
     const mat = new THREE.MeshStandardMaterial({

@@ -38,6 +38,8 @@ import { makeLockedDoorGeometry } from './lockedDoor.js';
 import { NSI_SW_SLUG, NSI_SW_SIZE, makeSwitchGeometry } from './nsiSwitch.js';
 // ══ bab 324: Gate (NSI L3 #48) — chip logic gate AND/OR/XOR(+NOT) ══
 import { NSI_GT_SLUG, NSI_GT_SIZE, makeGateGeometry } from './nsiGate.js';
+// bab 325: Display Block (NSI L3 #47) — NSI yang berubah jadi SI + output mechanical.
+import { NSI_DISPLAY_SLUG, NSI_DISPLAY_SIZE, makeDisplayGeometry } from './nsiDisplay.js';
 // ══ bab 256: Light Bulb (NSI L3 #41) — geometri di modul sendiri ══
 import { NSI_LB_SLUG, NSI_LB_SIZE, makeLightBulbGeometry } from './nsiLightBulb.js';
 // ══ bab 287: Big Switch (NSI L3 #43) — geometri di modul sendiri ══
@@ -679,6 +681,7 @@ NSI_SIZES[NSI_LP_SLUG] = NSI_LP_SIZE.slice();
 NSI_ROD_SLUGS.forEach((s) => { NSI_SIZES[s] = NSI_ROD_SIZE.slice(); });
 // bab 324: Gate (NSI L3 #48) = 1 x 0.75 x 1 studs (database pemilik).
 NSI_SIZES[NSI_GT_SLUG] = NSI_GT_SIZE.slice();
+NSI_SIZES[NSI_DISPLAY_SLUG] = NSI_DISPLAY_SIZE.slice();
 
 /** Ukuran item (block) berdasarkan slug. Non-NSI = [1,1,1]. */
 export function getNsiSize(slug) {
@@ -689,7 +692,7 @@ export function getNsiSize(slug) {
 // sejak bab 205/206/208 tapi TIDAK PERNAH didaftarkan di sini → isNsi() false →
 // guard "NSI tidak bisa di-scale" MELESETKAN mereka (gizmo scale terpasang,
 // tanpa toast) — ditemukan audit_nsi.py (scale_ditolak FAIL torch/lamp/candle).
-export const NSI_SLUGS = [NSI_WEDGE_SLUG, NSI_RAMP_SLUG, NSI_TRUSS_SLUG, NSI_SEAT_SLUG, NSI_STEP_SLUG, NSI_MAST_SLUG, NSI_HELM_SLUG, NSI_WINDOW_SLUG, NSI_DOOR_SLUG, NSI_HATCH_SLUG, ...NSI_CHEST_SLUGS, NSI_ST_SLUG, NSI_MT_SLUG, NSI_BT_SLUG, NSI_PT_SLUG, ...NSI_TR_SLUGS, NSI_TC_SLUG, NSI_LP_SLUG, NSI_CD_SLUG, ...NSI_ROD_SLUGS, NSI_IB_SLUG, NSI_CH_SLUG, NSI_TH_SLUG, NSI_FL_SLUG, NSI_STAR_SLUG, NSI_SIGN_SLUG, NSI_BREAD_SLUG, NSI_CAKE_SLUG, NSI_PK_SLUG, NSI_PL1_SLUG, NSI_PL2_SLUG, NSI_PL3_SLUG, NSI_PL4_SLUG, NSI_LDR_SLUG, NSI_SW_SLUG, NSI_LB_SLUG, NSI_BS_SLUG, NSI_LV_SLUG, NSI_SENSOR_SLUG, NSI_BTN_SLUG, NSI_DELAY_SLUG, NSI_GT_SLUG];
+export const NSI_SLUGS = [NSI_WEDGE_SLUG, NSI_RAMP_SLUG, NSI_TRUSS_SLUG, NSI_SEAT_SLUG, NSI_STEP_SLUG, NSI_MAST_SLUG, NSI_HELM_SLUG, NSI_WINDOW_SLUG, NSI_DOOR_SLUG, NSI_HATCH_SLUG, ...NSI_CHEST_SLUGS, NSI_ST_SLUG, NSI_MT_SLUG, NSI_BT_SLUG, NSI_PT_SLUG, ...NSI_TR_SLUGS, NSI_TC_SLUG, NSI_LP_SLUG, NSI_CD_SLUG, ...NSI_ROD_SLUGS, NSI_IB_SLUG, NSI_CH_SLUG, NSI_TH_SLUG, NSI_FL_SLUG, NSI_STAR_SLUG, NSI_SIGN_SLUG, NSI_BREAD_SLUG, NSI_CAKE_SLUG, NSI_PK_SLUG, NSI_PL1_SLUG, NSI_PL2_SLUG, NSI_PL3_SLUG, NSI_PL4_SLUG, NSI_LDR_SLUG, NSI_SW_SLUG, NSI_LB_SLUG, NSI_BS_SLUG, NSI_LV_SLUG, NSI_SENSOR_SLUG, NSI_BTN_SLUG, NSI_DELAY_SLUG, NSI_GT_SLUG, NSI_DISPLAY_SLUG];
 export function isNsi(slug) {
   return NSI_SLUGS.indexOf(slug) >= 0;
 }
@@ -699,7 +702,7 @@ export function isNsi(slug) {
 // pemilik yang boleh di-scale; yang tidak ditunjuk DILARANG bocor ikut-ikutan.
 // Database #6 Sensor Block: "[termasuk NSI yang berubah jadi SI (bisa di scale)]"
 // ukuran 2×2×2 studs (= 1×1×1 blok). Balloon Block (#23) menyusul bila ditunjuk.
-export const NSI_SI_SLUGS = ['sensor_block'];
+export const NSI_SI_SLUGS = ['sensor_block', NSI_DISPLAY_SLUG];   // bab 325: Display = NSI->SI
 export function isNsiSi(slug) {
   return NSI_SI_SLUGS.indexOf(slug) >= 0;
 }
@@ -6331,6 +6334,7 @@ function _makeNsiGeometryRaw(THREE, slug) {
   if (slug === NSI_DELAY_SLUG) return makeDelayGeometry(THREE, 'off').opaque;
   // bab 324: Gate (NSI L3 #48) — chip; mode default AND tanpa NOT, indikator MATI
   if (slug === NSI_GT_SLUG) return makeGateGeometry(THREE, { op: 'AND', not: false }, false);
+  if (slug === NSI_DISPLAY_SLUG) return makeDisplayGeometry(THREE, {});
   // bab 305: Sensor Block (NSI L3 #6) — kubus rangka + panel transparan.
   // Geometri gabungan dipakai ikon/pratinjau; blok runtime memakai rangka
   // + panel sebagai ANAK (lihat attachSensorParts).

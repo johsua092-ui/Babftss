@@ -66,6 +66,11 @@ import {
 import {
   NSI_GT_SLUG, attachGateParts, normalizeGateMode, evalGate, paintGate, getGateTop,
 } from '../utils/nsiGate.js';
+// bab 325: Display Block (NSI L3 #47) — NSI->SI + output mechanical (salin warna).
+import {
+  NSI_DISPLAY_SLUG, attachDisplayParts, paintDisplay, stepDisplay, setDisplayAdditive,
+  buatMaterialGhostDisplay, makeDisplayMaterial, sinkronSumberDisplay,
+} from '../utils/nsiDisplay.js';
 // bab 287: Big Switch (NSI L3 #43) — bodi trapesium + tuas rel, indikator
 // MERAH (mati) / HIJAU (memberi daya), klik-toggle + animasi 420 ms.
 import {
@@ -328,6 +333,11 @@ const CLONE_PART_BUILDERS = {
   gate: (THREE, dst, on) => {
     const m = normalizeGateMode(dst && dst.userData && dst.userData.gate);
     return attachGateParts(THREE, dst, m, !!on);
+  },
+  // bab 325: Display — mode Additive + warna permanen ikut hasil clone/mirror.
+  display_block: (THREE, dst) => {
+    const st = (dst && dst.userData && dst.userData.display) || {};
+    return attachDisplayParts(THREE, dst, { additive: !!st.additive, warna: st.warna || null });
   },
 };
 function registerClonePartBuilder(slug, fn) {
@@ -1324,9 +1334,13 @@ export default function BlockSimulator3D({ setPage }) {
           if (scene) {
             // Buat ghost = duplikat IDENTIK source
             const newGeo = sourceBlock.geometry.clone();
+            // ⚠️ GHOST DISPLAY (2026-12-13): material shader Display tanpa
+            // transparansi tampil GOSONG HITAM di preview. Ghost wajib transparan.
+            const _isDisp = !!(sourceBlock.userData && sourceBlock.userData.isDisplay)
+              || sourceBlock.userData.blockSlug === NSI_DISPLAY_SLUG;
             const newMat = Array.isArray(sourceBlock.material)
-              ? sourceBlock.material.map(m => m.clone())
-              : sourceBlock.material.clone();
+              ? sourceBlock.material.map(m => (_isDisp ? buatMaterialGhostDisplay(THREE, m) : m.clone()))
+              : (_isDisp ? buatMaterialGhostDisplay(THREE, sourceBlock.material) : sourceBlock.material.clone());
             const ghost = new THREE.Mesh(newGeo, newMat);
             // FIX Phase 56 (2026-09-09, klarifikasi user): pindah tool KE
             // MIRROR → ghost wajib BAYANGAN KACA (sisi 100% berlawanan),
@@ -16207,13 +16221,19 @@ Now you can apply Displacement for detailed effect.`);
             if (_def) {
               // bangun ulang material normal (idempoten, aman)
               if (ghostBlock.material === threeRef.current.__ghostRedM) {
-                ghostBlock.material = makeBlockMaterial(THREE, _def.slug);
-                if (ghostBlock.geometry && ghostBlock.geometry.attributes && ghostBlock.geometry.attributes.color) {
-                  ghostBlock.material.vertexColors = true;
+                if (_def.slug === NSI_DISPLAY_SLUG) {
+                  // Display: SELALU material shader ghost yang sama (stabil)
+                  ghostBlock.material = buatMaterialGhostDisplay(
+                    THREE, makeDisplayMaterial(THREE, {}), { opacity: opacityGhostUntuk(_def) });
+                } else {
+                  ghostBlock.material = makeBlockMaterial(THREE, _def.slug);
+                  if (ghostBlock.geometry && ghostBlock.geometry.attributes && ghostBlock.geometry.attributes.color) {
+                    ghostBlock.material.vertexColors = true;
+                  }
+                  ghostBlock.material.transparent = true;
+                  ghostBlock.material.depthWrite = false;
+                  ghostBlock.material.opacity = opacityGhostUntuk(_def);
                 }
-                ghostBlock.material.transparent = true;
-                ghostBlock.material.depthWrite = false;
-                ghostBlock.material.opacity = _def.transparent ? Math.min(0.75, _def.opacity + 0.15) : 0.55;
               }
             }
           }
@@ -16801,6 +16821,25 @@ Now you can apply Displacement for detailed effect.`);
                   threeRef.current.binding.setSignal(_dlB, _out.on);
                 }
               }
+            } catch (e) {}
+          }
+          // ── NSI DISPLAY BLOCK L3 #47 (bab 325) ──
+          // Grid dihitung ulang saat skala berubah (tekstur tetap, terpotong).
+          for (let _dsI = 0; _dsI < _blocks.length; _dsI++) {
+            const _dsB = _blocks[_dsI];
+            if (!_dsB || !_dsB.userData || !_dsB.userData.isDisplay) continue;
+            try {
+              // sumber dibaca ulang dari keadaan NYATA tiap frame (anti-basi):
+              // undefined = sumber sudah tidak ada (kabel/sumber dihapus)
+              const levelSumber = (uuid) => {
+                const T2 = threeRef.current;
+                const blk = (T2.blocks || []).find((x) => x && x.uuid === uuid);
+                if (!blk) return undefined;             // sumber dihapus
+                return T2.binding.getSourceLevel
+                  ? !!T2.binding.getSourceLevel(blk) : true;
+              };
+              sinkronSumberDisplay(THREE, _dsB, levelSumber, Date.now());
+              stepDisplay(THREE, _dsB, !!_dsB.userData.gateOn, Date.now());
             } catch (e) {}
           }
           // ── NSI GATE L3 #48 (bab 324) — SATU SUMBER KEBENARAN per frame ──
@@ -17675,6 +17714,16 @@ Now you can apply Displacement for detailed effect.`);
     facingArrow.visible = false;
     ghostBlock.add(facingArrow);
     threeRef.current.facingArrow = facingArrow;
+    // ⚠️ OPACITY GHOST SATU SUMBER (2026-12-13, laporan pemilik "transparannya
+    // ganti ganti, harusnya stabil"): dulu jalur normal dan jalur pulih-dari-merah
+    // menulis opacity sendiri-sendiri -> tidak stabil. Display diminta lebih
+    // samar (pemilik lebih suka yang besar transparannya).
+    const opacityGhostUntuk = (d) => {
+      // ⚠️ ANGKA INI SATU-SATUNYA TEMPAT MENGATUR kepekatan ghost Display.
+      // Terlalu kecil = tidak terlihat (terbukti: 0.07). 0.35 = samar tapi jelas.
+      if (d.slug === NSI_DISPLAY_SLUG) return 0.35;
+      return d.transparent ? Math.min(0.75, d.opacity + 0.15) : 0.55;
+    };
     const syncGhostMaterial = () => {
       const slug = selectedBlockTypeRef.current;
       if (slug === ghostCurrentSlug) return; // idempoten
@@ -17741,14 +17790,22 @@ Now you can apply Displacement for detailed effect.`);
       const def = getBlockDef(slug);
       // makeBlockMaterial + transparansi preview (tester 2026-09-11:
       // anti-hitam idempoten — ghost ikut placeholder/auto-reset).
-      ghostBlock.material = makeBlockMaterial(THREE, def.slug);
-      // NSI Seat: ghost juga butuh vertexColors (dudukan gelap).
-      if (ghostBlock.geometry && ghostBlock.geometry.attributes && ghostBlock.geometry.attributes.color) {
-        ghostBlock.material.vertexColors = true;
+      // ⚠️ GHOST PLACE DISPLAY (2026-12-13, laporan pemilik "kubus hitam legam"
+      // saat Place): makeBlockMaterial() menghasilkan material BIASA, sehingga
+      // shader grid Display HILANG -> hanya warna dasar hitam yang tampak.
+      // Display WAJIB memakai material shader siap-ghost (transparan + grid).
+      if (def.slug === NSI_DISPLAY_SLUG) {
+        ghostBlock.material = buatMaterialGhostDisplay(THREE, makeDisplayMaterial(THREE, {}), { opacity: opacityGhostUntuk(def) });
+      } else {
+        ghostBlock.material = makeBlockMaterial(THREE, def.slug);
+        // NSI Seat: ghost juga butuh vertexColors (dudukan gelap).
+        if (ghostBlock.geometry && ghostBlock.geometry.attributes && ghostBlock.geometry.attributes.color) {
+          ghostBlock.material.vertexColors = true;
+        }
+        ghostBlock.material.transparent = true;
+        ghostBlock.material.depthWrite = false;
+        ghostBlock.material.opacity = opacityGhostUntuk(def);
       }
-      ghostBlock.material.transparent = true;
-      ghostBlock.material.depthWrite = false;
-      ghostBlock.material.opacity = def.transparent ? Math.min(0.75, def.opacity + 0.15) : 0.55;
     };
     syncGhostMaterial();
     ghostBlock.visible = false;
@@ -17998,7 +18055,7 @@ Now you can apply Displacement for detailed effect.`);
         if (_doorHits.length > 0) {
           // Telusuri ke atas sampai menemukan block pintu (kalau kena anak mesh)
           let _d = _doorHits[0].object;
-          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin || _d.userData.isSwitch || _d.userData.isBigSwitch || _d.userData.isLever || _d.userData.isButton || _d.userData.isDelay || _d.userData.isGate)) && _d.parent) _d = _d.parent;
+          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin || _d.userData.isSwitch || _d.userData.isBigSwitch || _d.userData.isLever || _d.userData.isButton || _d.userData.isDelay || _d.userData.isGate || _d.userData.isDisplay)) && _d.parent) _d = _d.parent;
           // ── NSI SIGN (bab 222): klik saat DEKAT → MODAL EDIT TEKS ──
           // Jarak = user → Sign: mode avatar = posisi avatar; mode kamera =
           // posisi kamera. SIGN_EDIT_RANGE = 5 block (10 studs) — konstanta.
@@ -18506,6 +18563,11 @@ Now you can apply Displacement for detailed effect.`);
             try { attachGateParts(THREE, block, { op: 'AND', not: false }, false); }
             catch (e) { console.warn('[gate] bagian gagal:', e && e.message); }
           }
+          // ── NSI DISPLAY BLOCK L3 #47 (bab 325): ubin + seam; default mode biasa.
+          if (blockDef.slug === NSI_DISPLAY_SLUG) {
+            try { attachDisplayParts(THREE, block, {}); }
+            catch (e) { console.warn('[display] bagian gagal:', e && e.message); }
+          }
           // ── NSI SENSOR BLOCK L3 #6 (bab 305) ──
           // Default MERAH (off) + collision OFF (tembus) sesuai perintah
           // pemilik; pemilik boleh menyalakan collision lewat panel Property.
@@ -18671,6 +18733,12 @@ Now you can apply Displacement for detailed effect.`);
             //    hijau/hitam TIDAK berubah.
             if (slug === NSI_GT_SLUG || (mesh.userData && mesh.userData.isGate)) {
               try { paintGate(THREE, mesh, color); } catch (e) {}
+              return;
+            }
+            // ── DISPLAY (bab 325): cat HANYA ubin (layar). Seam tetap.
+            //    Di mode Additive cat bertahan ~1 detik lalu dipaksa hitam.
+            if (slug === NSI_DISPLAY_SLUG || (mesh.userData && mesh.userData.isDisplay)) {
+              try { paintDisplay(THREE, mesh, color, Date.now()); } catch (e) {}
               return;
             }
             // ── DELAY (bab 323): ATURAN MUTLAK PEMILIK ──
@@ -20390,6 +20458,10 @@ Now you can apply Displacement for detailed effect.`);
             try { attachGateParts(THREE, b, { op: 'AND', not: false }, false); }
             catch (e) { console.warn('[gate] addBlock bagian gagal:', e && e.message); }
           }
+          if (slug === NSI_DISPLAY_SLUG) {
+            try { attachDisplayParts(THREE, b, {}); }
+            catch (e) { console.warn('[display] addBlock bagian gagal:', e && e.message); }
+          }
           scene.add(b);
           threeRef.current.blocks.push(b);
           try { registerBlockMeta(THREE, b); } catch (e2) {}
@@ -20486,6 +20558,9 @@ Now you can apply Displacement for detailed effect.`);
           gateMode: (b.userData && b.userData.gate)
             ? { op: b.userData.gate.op, not: !!b.userData.gate.not } : null,
           gateOn: (b.userData && b.userData.isGate) ? !!b.userData.gateOn : null,
+          // bab 325: DISPLAY BLOCK — mode Additive + warna permanen ikut snapshot.
+          dispAdditive: (b.userData && b.userData.isDisplay) ? !!(b.userData.display && b.userData.display.additive) : null,
+          dispWarna: (b.userData && b.userData.isDisplay && b.userData.display) ? (b.userData.display.warna || null) : null,
           // bab 322: Button state (momentary — biasanya false setelah pulse)
           btnOn: (b.userData && b.userData.btn) ? !!b.userData.btn.on : null,
           // bab 305: SENSOR BLOCK — status deteksi (merah/hijau) ikut snapshot.
@@ -20670,6 +20745,13 @@ Now you can apply Displacement for detailed effect.`);
             block.userData.gate = _gm;
             attachGateParts(THREE, block, _gm, s.gateOn === true);
           } catch (e) { console.warn('[gate] restore bagian gagal:', e && e.message); }
+        }
+        // bab 325: DISPLAY BLOCK — bangun ulang ubin dengan mode + warna tersimpan.
+        if (s.blockSlug === NSI_DISPLAY_SLUG || s.dispAdditive !== null && s.dispAdditive !== undefined) {
+          try {
+            attachDisplayParts(THREE, block, { additive: s.dispAdditive === true, warna: s.dispWarna || null });
+            if (s.paintColor) { try { paintDisplay(THREE, block, s.paintColor, Date.now()); } catch (e) {} }
+          } catch (e) { console.warn('[display] restore bagian gagal:', e && e.message); }
         }
         // bab 322: Button — rebuild state + warna cat casing (undo/redo)
         if (s.blockSlug === NSI_BTN_SLUG || s.btnOn !== null && s.btnOn !== undefined) {
@@ -22213,6 +22295,12 @@ Now you can apply Displacement for detailed effect.`);
         toggleDelayLegacy(THREE, block, !!value, threeRef.current.binding);
         window.__setupDelayLegacy && window.__setupDelayLegacy(THREE, block, threeRef.current.binding);
       } catch (e) { console.warn('legacy toggle:', e); }
+    } else if (kind === 'displayAdditive') {
+      // bab 325: Additive Display = mode salin-terus; ON -> hitam dulu, OFF -> warna permanen.
+      attachDisplayParts(THREE, block, {});
+      setDisplayAdditive(THREE, block, !!value, Date.now());
+      if (threeRef.current.recordHistory) threeRef.current.recordHistory();
+      return;
     } else if (kind === 'gateMode') {
       // bab 324: mode Gate = { op, not } (aturan minimal 1 op ditegakkan di
       // clickGateMode/normalizeGateMode). Bangun ulang muka atas + evaluasi

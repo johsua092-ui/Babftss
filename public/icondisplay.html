@@ -1,0 +1,49 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Ikon Display</title>
+<style>html,body{margin:0;background:#1b2028;overflow:hidden}canvas{display:block}</style>
+</head>
+<body>
+<script type="module">
+// Halaman ikon Display Block: SATU mesh dari geometri + MATERIAL ASLI
+// nsiDisplay.js (shader grid), TANPA rAF. Diambil via canvas.toDataURL lalu
+// LANCZOS ke 256x256 (pola ikon Gate).
+import * as THREE from '/node_modules/three/build/three.module.js';
+import { makeDisplayGeometry, makeDisplayMaterial } from '/src/utils/nsiDisplay.js';
+
+const params = new URLSearchParams(location.search);
+const additive = params.get('additive') === '1';
+const warna = params.get('warna') ? '#' + params.get('warna') : null;
+const SZ = parseInt(params.get('sz') || '256', 10);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(SZ, SZ);
+renderer.setPixelRatio(1);
+renderer.setClearColor(0x1b2028, 1);   // latar gelap seperti panel app
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(26, 1, 0.01, 100);
+const geo = makeDisplayGeometry(THREE);
+const mat = makeDisplayMaterial(THREE, { additive, warna });
+// Ikon dilihat kecil: seam sedikit lebih lebar agar grid TERBACA setelah
+// diperkecil ke 256 (di app lebarnya tetap 0.006).
+if (mat.uniforms && mat.uniforms.uSeamHalf) mat.uniforms.uSeamHalf.value = 0.012;
+const mesh = new THREE.Mesh(geo, mat);
+scene.add(mesh);
+geo.computeBoundingBox();
+const size = geo.boundingBox.getSize(new THREE.Vector3());
+// ⚠️ pakai bounding SPHERE (diagonal) bukan maxDim, kalau tidak objek terpotong
+geo.computeBoundingSphere();
+const radius = geo.boundingSphere.radius;
+const d = (radius / 0.78) / Math.tan(13 * Math.PI / 180) * 1.02;
+const dir = new THREE.Vector3(0.62, 0.52, 0.85).normalize();
+camera.position.copy(dir.multiplyScalar(d));
+camera.lookAt(0, 0, 0);
+camera.aspect = 1; camera.updateProjectionMatrix();
+renderer.render(scene, camera);
+window.__READY = true;
+window.__META = { additive, warna, bbox: size.toArray() };
+</script>
+</body>
+</html>
