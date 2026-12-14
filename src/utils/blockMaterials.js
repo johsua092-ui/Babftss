@@ -232,6 +232,8 @@ export const BLOCK_LIBRARY = [
   // bab 325: DISPLAY BLOCK (NSI L3 #47) — kubus 4x4 ubin per sisi. NSI khusus:
   // BERUBAH JADI SI (bisa di-scale) + peran OUTPUT mechanical (menyalin warna).
   { slug: 'display_block',    name: 'Display Block', label: 'Display Block', roughness: 0.90, metalness: 0.0, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 3, nsiL3No: nsiL3No('Display Block') },
+  // bab 326: GLUE (NSI L3 #22) - output mechanical sekali pakai.
+  { slug: 'glue',             name: 'Glue', label: 'Glue', roughness: 0.90, metalness: 0.0, transparent: false, opacity: 1.0, nsi: true, nsiLevel: 3, nsiL3No: nsiL3No('Glue') },
 ];
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -1048,6 +1050,10 @@ export function makeBlockMaterial(THREE, slug) {
     return makeCakeMaterials(THREE);
   }
   // bab 325: DISPLAY BLOCK — vertex color murni (ubin + seam dibawa geometri).
+  // bab 326: GLUE - vertex color unlit (pola cake).
+  if (slug === 'glue') {
+    return makeCakeMaterials(THREE);
+  }
   if (slug === 'display_block') {
     // DoubleSide: kubus berlapis (dasar + ubin) tidak boleh ada sisi yang hilang
     // karena winding, apa pun sudut pandangnya.

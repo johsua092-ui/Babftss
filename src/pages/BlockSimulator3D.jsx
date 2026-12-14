@@ -71,6 +71,9 @@ import {
   NSI_DISPLAY_SLUG, attachDisplayParts, paintDisplay, stepDisplay, setDisplayAdditive,
   buatMaterialGhostDisplay, makeDisplayMaterial, sinkronSumberDisplay,
 } from '../utils/nsiDisplay.js';
+// bab 326: Glue (#22) - output mechanical sekali pakai (hilang).
+import { NSI_GLUE_SLUG, GLUE_KLIK_RANGE_BLOCK, attachGlueParts, mulaiHilangGlue, stepGlue, paintGlue } from '../utils/nsiGlue.js';
+import { ConvexGeometry } from 'three/examples/jsm/geometries/ConvexGeometry.js';
 // bab 287: Big Switch (NSI L3 #43) — bodi trapesium + tuas rel, indikator
 // MERAH (mati) / HIJAU (memberi daya), klik-toggle + animasi 420 ms.
 import {
@@ -333,6 +336,13 @@ const CLONE_PART_BUILDERS = {
   gate: (THREE, dst, on) => {
     const m = normalizeGateMode(dst && dst.userData && dst.userData.gate);
     return attachGateParts(THREE, dst, m, !!on);
+  },
+  // bab 326: Glue — status hilang ikut; Glue yang sudah hilang TETAP hilang.
+  glue: (THREE, dst) => {
+    attachGlueParts(THREE, dst, (pts) => new ConvexGeometry(pts));
+    const st = dst && dst.userData && dst.userData.glue;
+    if (st && st.hilang) { dst.visible = false; }
+    return dst;
   },
   // bab 325: Display — mode Additive + warna permanen ikut hasil clone/mirror.
   display_block: (THREE, dst) => {
@@ -16825,6 +16835,18 @@ Now you can apply Displacement for detailed effect.`);
           }
           // ── NSI DISPLAY BLOCK L3 #47 (bab 325) ──
           // Grid dihitung ulang saat skala berubah (tekstur tetap, terpotong).
+          // Glue: animasi mengecil lalu disembunyikan setelah hilang.
+          for (let _glI = 0; _glI < _blocks.length; _glI++) {
+            const _glB = _blocks[_glI];
+            if (_glB && _glB.userData && _glB.userData.isGlue) {
+              // Glue yang hilang DIHAPUS lewat jalur delete app (perintah pemilik).
+              if (_glB.userData.glue && _glB.userData.glue.hilang) {
+                try { threeRef.current.deleteBlockByVoid(_glB); } catch (e) {}
+              } else {
+                try { stepGlue(THREE, _glB, Date.now()); } catch (e) {}
+              }
+            }
+          }
           for (let _dsI = 0; _dsI < _blocks.length; _dsI++) {
             const _dsB = _blocks[_dsI];
             if (!_dsB || !_dsB.userData || !_dsB.userData.isDisplay) continue;
@@ -18053,12 +18075,49 @@ Now you can apply Displacement for detailed effect.`);
       if (_doorToolOk) {
         const _doorHits = raycaster.intersectObjects(threeRef.current.blocks, true);
         if (_doorHits.length > 0) {
+          // ── GLUE DULU, KHUSUS (bab 326): cari Glue di SELURUH rantai induk SEMUA
+          //    hit, bukan hanya hit pertama. Klik pada Glue WAJIB menghilangkan.
+          //    (Dulu bergantung pada hit pertama yang kebetulan Glue.)
+          {
+            const _posUser = (threeRef.current.avatarMode && threeRef.current.avatar)
+              ? threeRef.current.avatar.position
+              : camera.position;
+            for (let _hi = 0; _hi < _doorHits.length; _hi++) {
+              let _cari = _doorHits[_hi].object;
+              while (_cari && !(_cari.userData && _cari.userData.isGlue) && _cari.parent) _cari = _cari.parent;
+              if (_cari && _cari.userData && _cari.userData.isGlue) {
+                const _gb = new THREE.Box3().setFromObject(_cari);
+                const _gdist = _gb.distanceToPoint(_posUser);
+                if (_gdist <= GLUE_KLIK_RANGE_BLOCK) {
+                  try { mulaiHilangGlue(THREE, _cari, {}); } catch (e) {}
+                } else {
+                  toast.info('Terlalu jauh — dekati Glue untuk menghilangkannya.');
+                }
+                return;
+              }
+            }
+          }
           // Telusuri ke atas sampai menemukan block pintu (kalau kena anak mesh)
           let _d = _doorHits[0].object;
-          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin || _d.userData.isSwitch || _d.userData.isBigSwitch || _d.userData.isLever || _d.userData.isButton || _d.userData.isDelay || _d.userData.isGate || _d.userData.isDisplay)) && _d.parent) _d = _d.parent;
+          while (_d && !(_d.userData && (_d.userData.isSign || _d.userData.isDoor || _d.userData.isLockedDoor || _d.userData.isHatch || _d.userData.isSmallTreasure || _d.userData.isMediumTreasure || _d.userData.isBigTreasure || _d.userData.isPumpkin || _d.userData.isSwitch || _d.userData.isBigSwitch || _d.userData.isLever || _d.userData.isButton || _d.userData.isDelay || _d.userData.isGate || _d.userData.isDisplay || _d.userData.isGlue)) && _d.parent) _d = _d.parent;
           // ── NSI SIGN (bab 222): klik saat DEKAT → MODAL EDIT TEKS ──
           // Jarak = user → Sign: mode avatar = posisi avatar; mode kamera =
           // posisi kamera. SIGN_EDIT_RANGE = 5 block (10 studs) — konstanta.
+          // ── NSI GLUE (bab 326): klik = HILANG (seperti delete), harus dekat.
+          if (_d && _d.userData && _d.userData.isGlue) {
+            const _userPos = (threeRef.current.avatarMode && threeRef.current.avatar)
+              ? threeRef.current.avatar.position
+              : camera.position;
+            const _gb = new THREE.Box3().setFromObject(_d);
+            const _gdist = _gb.distanceToPoint(_userPos);
+            // jarak dalam BLOK (1 blok = 1 satuan), bukan studs
+            if (_gdist <= GLUE_KLIK_RANGE_BLOCK) {
+              try { mulaiHilangGlue(THREE, _d, {}); } catch (e) {}
+              return;
+            }
+            toast.info('Terlalu jauh — dekati Glue untuk menghilangkannya.');
+            return;
+          }
           if (_d && _d.userData && _d.userData.isSign) {
             const _userPos = (threeRef.current.avatarMode && threeRef.current.avatar)
               ? threeRef.current.avatar.position
@@ -18568,6 +18627,10 @@ Now you can apply Displacement for detailed effect.`);
             try { attachDisplayParts(THREE, block, {}); }
             catch (e) { console.warn('[display] bagian gagal:', e && e.message); }
           }
+          if (blockDef.slug === NSI_GLUE_SLUG) {
+            try { attachGlueParts(THREE, block, (pts) => new ConvexGeometry(pts)); }
+            catch (e) { console.warn('[glue] bagian gagal:', e && e.message); }
+          }
           // ── NSI SENSOR BLOCK L3 #6 (bab 305) ──
           // Default MERAH (off) + collision OFF (tembus) sesuai perintah
           // pemilik; pemilik boleh menyalakan collision lewat panel Property.
@@ -18733,6 +18796,12 @@ Now you can apply Displacement for detailed effect.`);
             //    hijau/hitam TIDAK berubah.
             if (slug === NSI_GT_SLUG || (mesh.userData && mesh.userData.isGate)) {
               try { paintGate(THREE, mesh, color); } catch (e) {}
+              return;
+            }
+            // ── GLUE (bab 326): cat seluruh bodi; hex disimpan di state
+            //    userData.glue.warna supaya undo/redo memulihkannya.
+            if (slug === NSI_GLUE_SLUG || (mesh.userData && mesh.userData.isGlue)) {
+              try { paintGlue(THREE, mesh, color); } catch (e) {}
               return;
             }
             // ── DISPLAY (bab 325): cat HANYA ubin (layar). Seam tetap.
@@ -20462,6 +20531,10 @@ Now you can apply Displacement for detailed effect.`);
             try { attachDisplayParts(THREE, b, {}); }
             catch (e) { console.warn('[display] addBlock bagian gagal:', e && e.message); }
           }
+          if (slug === NSI_GLUE_SLUG) {
+            try { attachGlueParts(THREE, b, (pts) => new ConvexGeometry(pts)); }
+            catch (e) { console.warn('[glue] addBlock bagian gagal:', e && e.message); }
+          }
           scene.add(b);
           threeRef.current.blocks.push(b);
           try { registerBlockMeta(THREE, b); } catch (e2) {}
@@ -20523,7 +20596,10 @@ Now you can apply Displacement for detailed effect.`);
         // Phase 88 (2026-10-01): simpan warna PAINT (kalau block pernah dicat)
         // → restoreState bisa memasang kembali tekstur berwarna. Tanpa ini,
         // undo/redo mengembalikan block ke tekstur ASLI (warna paint hilang).
-          const paintColor = (colorMat && colorMat.userData && colorMat.userData.paintColor) || null;
+          // GLUE: warna cat disimpan di userData.glue.warna (material bisa dibangun
+          // ulang saat undo), jadi ambil dari state supaya undo/redo mengembalikan penuh.
+          const paintColor = (b.userData && b.userData.isGlue && b.userData.glue && b.userData.glue.warna)
+            || (colorMat && colorMat.userData && colorMat.userData.paintColor) || null;
           // bab 317: TRANSPARANSI IKUT SNAPSHOT. Tanpa ini undo/redo (yang membangun
           // ulang SEMUA block dengan material baru) menghapus transparansi block
           // apa pun — termasuk block yang tidak berhubungan dengan aksi yang di-undo.
@@ -20553,6 +20629,12 @@ Now you can apply Displacement for detailed effect.`);
           bsOn: (b.userData && b.userData.bs) ? !!b.userData.bs.on : null,
           // bab 295: LEVER — status tuas ikut snapshot.
           lvOn: (b.userData && b.userData.lv) ? !!b.userData.lv.on : null,
+          // bab 327: DELAY - state ikut snapshot (dulu tidak ada -> undo/redo
+          // membangun ulang Delay dengan delaySec 1 dan mode salah = LUMPUH).
+          dlOn: (b.userData && b.userData.dl) ? !!b.userData.dl.on : null,
+          dlSec: (b.userData && b.userData.dl && typeof b.userData.dl.delaySec === 'number') ? b.userData.dl.delaySec : null,
+          dlLegacy: (b.userData && b.userData.dl) ? !!b.userData.dl.legacy : null,
+          dlLegacyLevel: (b.userData && b.userData.dl && typeof b.userData.dl.legacyLevel === 'boolean') ? b.userData.dl.legacyLevel : null,
           // bab 324: GATE L3 #48 — mode {op,not} + status indikator ikut snapshot
           // (undo/redo/load tidak boleh mengembalikan Gate ke mode lain).
           gateMode: (b.userData && b.userData.gate)
@@ -20561,6 +20643,8 @@ Now you can apply Displacement for detailed effect.`);
           // bab 325: DISPLAY BLOCK — mode Additive + warna permanen ikut snapshot.
           dispAdditive: (b.userData && b.userData.isDisplay) ? !!(b.userData.display && b.userData.display.additive) : null,
           dispWarna: (b.userData && b.userData.isDisplay && b.userData.display) ? (b.userData.display.warna || null) : null,
+          // bab 326: GLUE - status hilang ikut snapshot supaya undo/redo jujur.
+          glueHilang: (b.userData && b.userData.isGlue && b.userData.glue) ? !!b.userData.glue.hilang : null,
           // bab 322: Button state (momentary — biasanya false setelah pulse)
           btnOn: (b.userData && b.userData.btn) ? !!b.userData.btn.on : null,
           // bab 305: SENSOR BLOCK — status deteksi (merah/hijau) ikut snapshot.
@@ -20733,6 +20817,18 @@ Now you can apply Displacement for detailed effect.`);
           catch (e) { console.warn('[big_switch] restore bagian gagal:', e && e.message); }
         }
         // bab 295: LEVER — bangun ulang group tuas dengan status tersimpan.
+        // bab 327: DELAY - pulihkan state SEBELUM bagian dibangun ulang.
+        if (s.blockSlug === NSI_DELAY_SLUG || s.dlSec !== null && s.dlSec !== undefined) {
+          try {
+            block.userData.dl = Object.assign(block.userData.dl || {}, {
+              delaySec: s.dlSec !== null && s.dlSec !== undefined ? s.dlSec : 1,
+              legacy: s.dlLegacy === true,
+              legacyLevel: s.dlLegacyLevel === null || s.dlLegacyLevel === undefined ? block.userData.dl?.legacyLevel : s.dlLegacyLevel,
+            });
+            attachDelayParts(THREE, block, s.dlOn === true);
+            try { window.__setupDelayLegacy && window.__setupDelayLegacy(THREE, block, threeRef.current.binding); } catch (e) {}
+          } catch (e) { console.warn('[delay] restore bagian gagal:', e && e.message); }
+        }
         if (s.blockSlug === 'lever' || s.lvOn !== null && s.lvOn !== undefined) {
           try { attachLeverParts(THREE, block, s.lvOn === true); }
           catch (e) { console.warn('[lever] restore bagian gagal:', e && e.message); }
@@ -20745,6 +20841,20 @@ Now you can apply Displacement for detailed effect.`);
             block.userData.gate = _gm;
             attachGateParts(THREE, block, _gm, s.gateOn === true);
           } catch (e) { console.warn('[gate] restore bagian gagal:', e && e.message); }
+        }
+        // bab 326: GLUE - pulihkan status hilang (sekali pakai tetap sekali pakai).
+        if (s.blockSlug === NSI_GLUE_SLUG || s.glueHilang !== null && s.glueHilang !== undefined) {
+          try {
+            attachGlueParts(THREE, block, (pts) => new ConvexGeometry(pts));
+            if (s.paintColor) { try { paintGlue(THREE, block, s.paintColor); } catch (e) {} }
+            if (s.glueHilang === true) {
+              mulaiHilangGlue(THREE, block, { now: 0 });
+              block.visible = false;
+            } else {
+              block.visible = true;
+              block.scale.set(1, 1, 1);
+            }
+          } catch (e) { console.warn('[glue] restore bagian gagal:', e && e.message); }
         }
         // bab 325: DISPLAY BLOCK — bangun ulang ubin dengan mode + warna tersimpan.
         if (s.blockSlug === NSI_DISPLAY_SLUG || s.dispAdditive !== null && s.dispAdditive !== undefined) {
@@ -20867,6 +20977,22 @@ Now you can apply Displacement for detailed effect.`);
           threeRef.current.binding.reconcileBlocks();  // buang border hantu hasil dispose
         }
       } catch (e) { console.warn('[binding] restore koneksi gagal:', e && e.message); }
+      // ⚠️ bab 326 (laporan pemilik 2026-12-15): Glue adalah SEKALI PAKAI. Kalau
+      //    undo memulihkannya dalam keadaan "sudah hilang", ia langsung dihapus
+      //    lagi oleh loop -> "terjebak, dihantam sinyal ON terus". Undo WAJIB
+      //    mengembalikan Glue sebagai blok hidup (belum kena sinyal).
+      try {
+        for (const _gb of threeRef.current.blocks) {
+          if (!_gb || !_gb.userData || !_gb.userData.isGlue) continue;
+          const _st = _gb.userData.glue;
+          if (_st && _st.hilang) {
+            _st.hilang = false; _st.mulaiMs = 0; _st.__hapus = null;
+            _gb.userData.glueHilang = false;
+            _gb.visible = true;
+            _gb.scale.set(1, 1, 1);
+          }
+        }
+      } catch (e) { console.warn('[glue] reset setelah restore gagal:', e && e.message); }
       // bab 324: setelah restore, evaluasi ulang Gate dari koneksi yang baru
       // dipulihkan (status ON diturunkan, bukan disimpan bebas).
       try {
@@ -22387,6 +22513,13 @@ Now you can apply Displacement for detailed effect.`);
       if (block.parent) block.parent.remove(block);
       else if (scene) scene.remove(block);
       threeRef.current.blocks = (threeRef.current.blocks || []).filter(b => b !== block);
+      // ⚠️ KABEL & SINYAL ikut dibersihkan: kalau tidak, sumber yang ON tetap
+      // mengirim sinyal ke output yang sudah tidak ada (atau ke Glue hasil undo)
+      // -> "terjebak, dihantam sinyal ON" (laporan pemilik 2026-12-15).
+      try {
+        const bind = threeRef.current.binding;
+        if (bind && bind.removeWiresOf) bind.removeWiresOf(block);
+      } catch (e) {}
       setBlockCount(threeRef.current.blocks.length);
       if (threeRef.current.recordHistory) threeRef.current.recordHistory();
     } catch (e) { console.warn('[physics] gagal hapus block void', e); }

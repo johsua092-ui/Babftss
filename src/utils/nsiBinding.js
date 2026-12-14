@@ -21,6 +21,7 @@ import { getAuraMaterialFor } from './blockTint.js';
 // bab 324: logika Gate = satu sumber kebenaran di modul Gate (bukan salinan).
 import { evalGate as evalGateFn } from './nsiGate.js';
 import { terimaSinyalDisplay } from './nsiDisplay.js';
+import { mulaiHilangGlue } from './nsiGlue.js';
 
 export const BIND_ROLE_INPUT = 'input';
 export const BIND_ROLE_OUTPUT = 'output';
@@ -49,6 +50,7 @@ const ROLE_BY_SLUG = {
   locked_door: BIND_ROLE_OUTPUT, // NSI L3 #1 — output: buka/tutup lewat sinyal
   gate: BIND_ROLE_BOTH,         // bab 324: NSI L3 #48 — gerbang logika (peran ganda)
   display_block: BIND_ROLE_OUTPUT, // bab 325: NSI L3 #47 — output: menyalin warna
+  glue: BIND_ROLE_OUTPUT,          // bab 326: NSI L3 #22 - output sekali pakai (hilang)
 };
 
 // Daftar slug NSI BERPERAN GANDA. Diisi saat NSI-nya dirilis, contoh:
@@ -483,6 +485,40 @@ export function createBindingSystem(THREE, opts = {}) {
     return !!adoptSignal(block);
   }
 
+  /** Buang SEMUA kabel yang menyentuh blok (dipakai saat blok dihapus). */
+  function removeWiresOf(block) {
+    if (!block) return 0;
+    let dibuang = 0;
+    for (let i = wires.length - 1; i >= 0; i--) {
+      const w = wires[i];
+      if (w.inputId === block.uuid || w.outputId === block.uuid) {
+        if (w.mesh) { try { w.mesh.parent && w.mesh.parent.remove(w.mesh); } catch (e) {} }
+        wires.splice(i, 1); dibuang++;
+      }
+    }
+    if (dibuang) {
+      try { settleGates(); } catch (e) {}
+      try { updateWires(); } catch (e) {}
+    }
+    return dibuang;
+  }
+
+  /**
+   * Buang peta sinyal lalu adopsi ulang dari keadaan blok.
+   * Dipakai UNDO/REDO: peta `signals` adalah cache, keadaan blok adalah
+   * kebenaran. Tanpa ini, undo mengembalikan Lever ke OFF tetapi cache masih
+   * ON -> Lever "on terus" dan Glue dihantam sinyal ON lagi (laporan pemilik).
+   */
+  function syncSignalsFromBlocks() {
+    signals.clear();
+    try { lastInOn.clear(); } catch (e) {}
+    for (const blk of getBlocks()) {
+      try { adoptSignal(blk); } catch (e) {}
+    }
+    try { settleGates(); } catch (e) {}
+    try { updateWires(); } catch (e) {}
+  }
+
   function startWire(input, output) {
     adoptSignal(input);   // BAB 299: input yang ON saat disambung langsung terbaca
     const ip = new THREE.Vector3(); input.getWorldPosition(ip);
@@ -510,6 +546,15 @@ export function createBindingSystem(THREE, opts = {}) {
     try { notifyInputEdges(input, gateLihat(input)); } catch (e) {}
     // BAB 324: kabel baru bisa mengubah masukan Gate → evaluasi ulang segera.
     try { settleGates(); } catch (e) {}
+    // ⚠️ bab 326 GLUE (laporan pemilik 2026-12-15 "sinyal on mendarat tapi tidak
+    // hilang"): kabel disambung saat sumber SUDAH ON. notifyInputEdges hanya
+    // memberi tahu pendengar TRANSISI; output biasa tidak dievaluasi ulang.
+    // Untuk Glue (sekali pakai) sambungan berarus WAJIB langsung dihitung.
+    try {
+      if (output.userData && output.userData.isGlue && outputOnFor(output.uuid)) {
+        applyOutput(output, true, input);
+      }
+    } catch (e) {}
     return rec;
   }
 
@@ -616,6 +661,13 @@ export function createBindingSystem(THREE, opts = {}) {
   }
 
   function applyOutput(block, on, sumber) {
+    // ── bab 326: GLUE - output SEKALI PAKAI: sekali menerima ON, langsung hilang.
+    // Idempoten di mulaiHilangGlue (sinyal berulang tidak memicu dua kali).
+    if (block && block.userData && block.userData.isGlue) {
+      if (on) { try { mulaiHilangGlue(THREE, block, {}); } catch (e) {} }
+      lastOutOn.set(block.uuid, !!on);
+      return;
+    }
     // ── bab 325: DISPLAY BLOCK — output khusus yang MENYALIN WARNA ──
     // Bukan lampu: tidak boleh dapat glow/aura/PointLight (guard interaktif di
     // bawah sudah menanganinya), tetapi butuh aksi sendiri per sinyal.
@@ -1361,6 +1413,14 @@ export function createBindingSystem(THREE, opts = {}) {
     // (doorAngle/dll) — jadi restore TIDAK boleh mengeksekusi aksi apa pun.
     // FIX: isi lastOutOn dengan status sinyal pulihan SEBELUM refresh, sehingga
     // tidak ada edge palsu (prev === on) → driver tidak terpanggil.
+    // ⚠️ bab 326 (laporan pemilik 2026-12-15 "undo lever tidak jadi off, Glue
+    //    terjebak dihantam sinyal ON"): `signals` adalah CACHE; keadaan blok
+    //    adalah kebenaran. Dulu cache diisi ulang dari entri riwayat lama,
+    //    sehingga Lever yang sudah OFF di scene tetap ON di cache.
+    //    FIX: setelah blok dipulihkan, buang cache lalu adopsi ulang dari blok.
+    for (const blk of blocks) {
+      try { adoptSignal(blk); } catch (e) {}
+    }
     for (const w of wires) {
       const on = outputOnFor(w.outputId);
       lastOutOn.set(w.outputId, on);
@@ -1383,6 +1443,8 @@ export function createBindingSystem(THREE, opts = {}) {
     // bab 325: level NYATA sebuah blok untuk konsumen yang perlu membaca ulang
     // tiap frame (Display). Bukan peta basi: Gate dibaca dari data segarnya.
     getSourceLevel,
+    removeWiresOf,
+    syncSignalsFromBlocks,
     clearAllBindings, cloneConnections, registerInputStateReader, registerGateVisual,
     settleGates, gatePorts,
     serializeConnections, restoreConnections, reconcileBlocks,

@@ -409,7 +409,24 @@ export function attachDelayParts(THREE, block, on) {
   stale.forEach((c) => { block.remove(c); try { c.geometry && c.geometry.dispose(); } catch (e) {} });
   block.userData = block.userData || {};
   block.userData.isDelay = true;
-  block.userData.dl = { on: !!on, capturing: !!on, delaySec: 1, captureStartMs: on ? Date.now() : 0, outputPulsed: false, _THREE: THREE, legacy: !!block.userData.dl?.legacy, tint: null };
+  // ⚠️ BUG KRITIS TERUKUR 2026-12-15 ("undo/redo -> kaca hilang & Delay
+  //    lumpuh"): dulu SELURUH userData.dl ditimpa objek BARU -> delaySec
+  //    kembali 1, tint/status hilang. Setelah undo, Delay tidak bisa
+  //    menampung sinyal lagi. SEKARANG: pertahankan state lama, hanya
+  //    status ON yang diperbarui.
+  const lama = block.userData.dl || {};
+  block.userData.dl = {
+    on: !!on,
+    capturing: !!on,
+    delaySec: typeof lama.delaySec === 'number' ? lama.delaySec : 1,
+    captureStartMs: on ? (lama.captureStartMs || Date.now()) : 0,
+    outputPulsed: false,
+    _THREE: THREE,
+    legacy: !!lama.legacy,
+    legacyLevel: lama.legacyLevel,
+    tint: lama.tint || null,
+    paintColor: lama.paintColor,
+  };
   setDelayState(THREE, block, !!on);
   return block;
 }
