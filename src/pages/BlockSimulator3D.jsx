@@ -2536,6 +2536,13 @@ _handles.forEach((p) => {
     }
     // grup physics-compatible (limbs null → controller null-safe)
     const g = new THREE.Group();
+    // URUTAN ROTASI WAJIB YXZ (sama seperti avatar R6 bawaan, baris ~97).
+    // JEBAKAN terukur (laporan pemilik 2026-12-16: "lari tapi miring ke samping"):
+    // order default XYZ menerapkan pitch SEBELUM yaw -> saat avatar menghadap
+    // ke samping, bungkuk 15 derajat menjadi MIRING ke samping (sumbu bawah
+    // menyimpang ke z -0.259). Dengan YXZ, bungkuk selalu menunduk ke DEPAN
+    // relatif arah hadap.
+    g.rotation.order = 'YXZ';
     g.add(object3D);
     const _old = st.avatar;
     if (_old) {
