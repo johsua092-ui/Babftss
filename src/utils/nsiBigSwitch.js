@@ -688,7 +688,7 @@ export function setBigSwitchState(THREE, block, on) {
   }
 }
 
-export function attachBigSwitchParts(THREE, block, on) {
+export function attachBigSwitchParts(THREE, block, on, _hitungHitbox = true) {
   _THREE_REF = THREE;
   if (!block || !block.userData) return null;
   _buangAnak(block, 'isBigSwitchLever');
@@ -717,6 +717,24 @@ export function attachBigSwitchParts(THREE, block, on) {
   block.add(ind);
 
   block.userData.isBigSwitch = true;
+  // ATURAN MUTLAK PEMILIK (2026-12-15): hitbox fisika = bentuk TERLIHAT.
+  // Housing hanya 0.32 tinggi; tuas + indikator menonjol sampai 0.623.
+  // Maksimum PER SUMBU dari kedua keadaan (jangan gabungkan OFF+ON).
+  // _hitungHitbox=false mencegah rekursi: panggilan dalam hanya untuk mengukur.
+  if (_hitungHitbox) try {
+    const uk = [0, 0, 0];
+    for (const st of [false, true]) {
+      const tmp = new THREE.Mesh(makeBigSwitchGeometry(THREE, st ? 'on' : 'off'), new THREE.MeshBasicMaterial());
+      tmp.userData = { blockSlug: NSI_BS_SLUG, anchored: true };
+      attachBigSwitchParts(THREE, tmp, st, false);
+      tmp.updateMatrixWorld(true);
+      const bb = new THREE.Box3().setFromObject(tmp);
+      const sz = new THREE.Vector3(); bb.getSize(sz);
+      uk[0] = Math.max(uk[0], sz.x); uk[1] = Math.max(uk[1], sz.y); uk[2] = Math.max(uk[2], sz.z);
+      tmp.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+    }
+    if (uk[0] > 0) block.userData.__hitboxSize = uk;
+  } catch (e) {}
   // BAB 300: `onZ`/`offZ` per blok (blok hasil cermin bertanda balik).
   block.userData.bs = {
     on: !!on, z: z0, target: z0, colorShown: !!on, pendingColor: null,

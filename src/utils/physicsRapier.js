@@ -41,6 +41,21 @@ let ready = false;
 let groundBody = null;
 const bodyByMesh = new Map();   // mesh -> RAPIER.RigidBody
 const metaByMesh = new Map();   // mesh -> { halfExtents, lastScale }
+// mesh yang body-nya SEDANG dipaksa Fixed oleh assembly (anchored menyebar).
+// Dipakai supaya saat kelompok kehilangan anggota anchored, body DIKEMBALIKAN
+// ke Dynamic (bug "tidak bisa jatuh" 2026-12-15).
+const assemblyLocked = new Set();
+// Offset weld relatif terhadap root kelompok: { root, off (Vector3 lokal), q (Quaternion lokal) }.
+// Selama kelompok bebas, non-root MENGIKUTI root dengan offset ini -> drift relatif 0.
+const assemblyOffset = new Map();
+// Blok yang collider-nya DINONAKTIFKAN karena jadi anggota assembly (non-root).
+// WAJIB diaktifkan kembali begitu keluar dari assembly.
+const colliderDisabled = new Set();
+// Grup collision per assembly (bit 1..15): anggota satu assembly tidak saling
+// bertabrakan, tapi tetap bertabrakan dengan dunia dan blok lain.
+let assemblySeq = 0;
+const collisionGroupOf = new Map();   // root mesh -> nomor grup
+let assemblyDipakai = new Set();       // anggota assembly pada frame ini (untuk hysteresis)
 
 /** Apakah mesin sudah siap (rapier init selesai). */
 export function isReady() { return ready; }
@@ -67,6 +82,10 @@ export async function initRapierPhysics() {
     await RAPIER.init();
     world = new RAPIER.World({ x: 0, y: -GRAVITY, z: 0 });
     world.timestep = FIXED_DT;
+    // SISTEM LAMA DIBUANG (perintah pemilik 2026-12-15: "sistem lama hapus aja").
+    // contactSkin + predictionDistance + flat-lock dulu ada di sini; semuanya
+    // menyebabkan blok terdorong beberapa studs / tertahan saat miring.
+    // Kini menempel ditangani ASSEMBLY (lihat stepWorld), bukan contact hack.
     // Lantai: permukaan atas tepat di y = 0 (block duduk di y=0.5).
     // Restitution = GROUND_RESTITUTION (1.0) + aturan gabung Multiply → lantai
     // NETRAL (faktor 1.0): sifat pantul ditentukan SEPENUHNYA oleh block.
@@ -85,6 +104,34 @@ export async function initRapierPhysics() {
     console.warn('[physicsRapier] init gagal:', e && e.message);
     return false;
   }
+}
+
+/**
+ * KULIT SENTUH LAMA DIHAPUS (perintah pemilik 2026-12-15: "sistem lama hapus aja").
+ * Dulu contactSkin 0.05 + prediction 0.04 dipakai supaya celah mikro "menempel".
+ * TERUKUR: contactSkin justru MENDORONG blok menjauh tiap frame (celah samping
+ * 0 -> 0.023 dalam 3 frame) sehingga posisi berubah walau kecil.
+ * Sekarang: menempel = ASSEMBLY (deteksi jarak di stepWorld), tanpa contact hack.
+ *
+ * ⚠️ ATURAN MUTLAK PEMILIK (2026-12-15): "hitbox harus benar-benar ngepress
+ * ukuran block-nya". Toleransi 0.15 blok dulu membuat blok MELAYANG di pinggir
+ * blok lain padahal tidak bersentuhan. Nilai ini kini hanya menutup derau
+ * angka float (mikro-studs), bukan celah yang bisa dilihat.
+ */
+export const LENGKET_JARAK = 0.002;  // blok (0.2%) - hanya toleransi float
+
+/**
+ * SATU tempat membuat collider blok: celah mikro tetap dihitung menempel.
+ * ⚠️ Jangan membuat ColliderDesc di tempat lain (dulu jalur "ukuran berubah"
+ * lupa setContactSkin -> toleransi hilang saat block di-scale).
+ */
+function buatColliderBlok(RAPIER, body, he, ph, mesh) {
+  return RAPIER.ColliderDesc.cuboid(he.x, he.y, he.z)
+    .setRestitution(ph.restitution)
+    .setFriction(ph.friction)
+    .setRestitutionCombineRule(restCombine())
+    .setFrictionCombineRule(fricCombine())
+    .setCollisionGroups((mesh && mesh.userData && mesh.userData.noCollision) ? 0x00010000 : 0x0001FFFF);
 }
 
 /** Sifat fisik per slug (restitution/friction) — dipakai untuk collider. */
@@ -116,41 +163,25 @@ function fricCombine() { return RAPIER.CoefficientCombineRule.Max; }
 /** Lantai netral untuk restitution (faktor 1.0 pada aturan Multiply). */
 const GROUND_RESTITUTION = 1.0;
 
-/**
- * FLAT-LOCK — block yang orientasinya masih TEGAK tidak diizinkan berputar.
- *
- * MASALAH yang dipecahkan (keluhan user "bouncy tegak malah memantul liar"):
- * saat kubus mendarat, 4 sudutnya menyentuh hampir bersamaan → solver memberi
- * impuls berbeda tiap sudut ("edge catching") → muncul TORSI PALSU → block yang
- * TIDAK dirotasi pun mulai berputar → menyimpang liar.
- *
- * SOLUSI: kalau orientasi block masih mendekati tegak (|rot| < FLAT_TILT),
- * nolkan angvel. Block yang MEMANG dirotasi (miring > ambang) tetap bebas
- * berputar → pantulan tetap kacau (sesuai permintaan user).
- *
- * Terukur: bouncy tegak drift 3.55 → 1.21; bouncy kacau tetap liar (drift 24.6).
- * Ambang 0.05 rad (~2.9°) cukup untuk menangkap noise, jauh di bawah rotasi user
- * (mis. 0.9 rad = 51°) sehingga tidak pernah "mengunci" block yang sengaja dirotasi.
- */
-const FLAT_TILT = 0.05;
-/** Ambang angvel yang dianggap noise (di bawah ini dimatikan saat tegak). */
-const FLAT_SPIN_MAX = 12.0;
-
-/** Nolkan putaran kalau block masih tegak (bukan hasil rotasi user). */
-function applyFlatLock(body) {
-  const r = body.rotation();
-  // sudut rotasi ≈ 2·acos(|w|)  (kuaternion ternormalisasi)
-  const w0 = Math.min(1, Math.abs(r.w));
-  const tilt = 2 * Math.acos(w0);
-  if (tilt < FLAT_TILT) {
-    const av = body.angvel();
-    const mag = Math.hypot(av.x, av.y, av.z);
-    if (mag > 0 && mag < FLAT_SPIN_MAX) body.setAngvel({ x: 0, y: 0, z: 0 }, false);
-  }
-}
+// FLAT-LOCK DIHAPUS (perintah pemilik 2026-12-15: "sistem lama hapus aja").
+// Dulu: bila blok masih mendekati tegak, angvel dinolkan. Efek yang dirasakan
+// pemilik: block yang jatuh miring ke atas block lain seperti "ada yang menahan
+// di depan padahal tidak ada apa-apa". Menahan putaran secara diam-diam itu
+// bukan fisika. Kini rotasi bebas.
 
 /** Half-extent collider dari mesh (memperhitungkan scale non-uniform). */
 function halfExtentsOf(mesh) {
+  // ATURAN MUTLAK PEMILIK (2026-12-15): hitbox = yang TERLIHAT.
+  // Modul yang tahu bentuk terlihatnya (mis. Lever: bodi + tuas) menulis
+  // ukuran lokal di userData.__hitboxSize saat dipasang. Scale tetap dihitung.
+  const hb = mesh.userData && mesh.userData.__hitboxSize;
+  if (hb && hb.length === 3) {
+    return {
+      x: Math.max(0.01, (hb[0] / 2) * Math.abs(mesh.scale.x || 1)),
+      y: Math.max(0.01, (hb[1] / 2) * Math.abs(mesh.scale.y || 1)),
+      z: Math.max(0.01, (hb[2] / 2) * Math.abs(mesh.scale.z || 1)),
+    };
+  }
   // bab 254 r20 (laporan pemilik 28 Nov: switch unanchor TENGGELAM saat jatuh):
   // geometri utama switch = HOUSING saja (bilah & panel indikator = anak mesh),
   // bbox-nya y −0.1638..−0.0038 → tengah bbox −0.0838 DI BAWAH origin, sedangkan
@@ -194,17 +225,9 @@ export function ensureBody(mesh, slug) {
     if (!anchored) desc.setCanSleep(true).setLinearDamping(0).setAngularDamping(0.02);
     body = world.createRigidBody(desc);
     const ph = physOf(resolvedSlug);
-    world.createCollider(
-      RAPIER.ColliderDesc.cuboid(he.x, he.y, he.z)
-        .setRestitution(ph.restitution)
-        .setFriction(ph.friction)
-        .setRestitutionCombineRule(restCombine())
-        .setFrictionCombineRule(fricCombine())
-        // Collision OFF (jika user sudah mematikannya sebelum body dibuat):
-        // membership 0x0001, filter 0x0000 → tembus tapi tetap disimulasikan.
-        .setCollisionGroups((mesh.userData && mesh.userData.noCollision) ? 0x00010000 : 0x0001FFFF),
-      body,
-    );
+    // Collision OFF (jika user sudah mematikannya sebelum body dibuat):
+    // membership 0x0001, filter 0x0000 → tembus tapi tetap disimulasikan.
+    world.createCollider(buatColliderBlok(RAPIER, body, he, ph, mesh), body);
     bodyByMesh.set(mesh, body);
     metaByMesh.set(mesh, { he, slug: resolvedSlug });
     if (mesh.userData) mesh.userData.__rapierBody = body;
@@ -286,6 +309,10 @@ export function removeBody(mesh) {
     world.removeRigidBody(body);
     bodyByMesh.delete(mesh);
     metaByMesh.delete(mesh);
+    assemblyLocked.delete(mesh);
+    assemblyOffset.delete(mesh);
+    colliderDisabled.delete(mesh);
+    collisionGroupOf.delete(mesh);
     if (mesh.userData) delete mesh.userData.__rapierBody;
   }
 }
@@ -380,18 +407,27 @@ export function stepWorld(THREE, entries, dt, groundY = 0, statics = []) {
         if (c) world.removeCollider(c, true);
       }
       const ph = physOf(meta.slug);
-      world.createCollider(
-        RAPIER.ColliderDesc.cuboid(he.x, he.y, he.z)
-          .setRestitution(ph.restitution)
-          .setFriction(ph.friction)
-          .setRestitutionCombineRule(restCombine())
-          .setFrictionCombineRule(fricCombine())
-          .setCollisionGroups((mesh.userData && mesh.userData.noCollision) ? 0x00010000 : 0x0001FFFF),
-        body,
-      );
+      world.createCollider(buatColliderBlok(RAPIER, body, he, ph, mesh), body);
       meta.he = he;
     }
   }
+
+  // ── ASSEMBLY SEPERTI ROBLOX (perintah pemilik 2026-12-15: "tiru itu persis") ──
+  // Dokumentasi Roblox (create.roblox.com/docs/physics/assemblies):
+  //   • part yang bersentuhan/ter-weld = SATU assembly (satu rigid body)
+  //   • anchored MENYEBAR: "Part lain dalam Assembly itu ikut ter-anchor secara implisit"
+  //   • massa assembly anchored = tak terhingga -> solver tidak bisa menggesernya
+  //   • dua part anchored tidak saling mendorong (weld antar keduanya nonaktif)
+  // Kita tiru: kelompok sentuh dibentuk tiap frame; bila ADA anggota anchored,
+  // SELURUH kelompok diperlakukan anchored (statis, posisi PERSIS, tanpa dorong).
+  // Bila tidak ada yang anchored, kelompok jatuh sebagai satu kesatuan.
+  //
+  // ⚠️ DITERAPKAN SEBELUM world.step() (laporan pemilik: "dia gerak pindah
+  // posisi ketika saya unanchor"). App memanggil wakeBody saat klik unanchor
+  // (body jadi Dynamic). Bila kunci baru dipasang SESUDAH step, ada SATU frame
+  // di mana blok tertopang sudah bergerak. Dengan kunci SEBELUM step, tidak
+  // ada satu pun frame gerak selama masih ada yang menopang.
+  terapkanAssembly(THREE, entries, statics);
 
   // Majukan dunia dengan langkah TETAP (gaya Roblox: 240 Hz).
   let step = Math.min(dt, MAX_FRAME_DT);
@@ -402,13 +438,15 @@ export function stepWorld(THREE, entries, dt, groundY = 0, statics = []) {
     iter++;
   }
 
+  // Setelah step: bersihkan offset weld yang tidak terpakai (hysteresis).
+  bersihkanAssembly();
+
   // Sinkronkan transform dari body -> mesh (hanya yang bergerak).
   let moving = 0;
   for (const e of entries) {
     const mesh = e.mesh;
     const body = bodyByMesh.get(mesh);
     if (!body) continue;
-    applyFlatLock(body);                    // cegah spin palsu saat block tegak
     const t = body.translation();
     const r = body.rotation();
     mesh.position.set(t.x, t.y, t.z);
@@ -416,6 +454,231 @@ export function stepWorld(THREE, entries, dt, groundY = 0, statics = []) {
     if (!body.isSleeping()) moving++;
   }
   return moving;
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// ASSEMBLY (sistem baru) — dipisah dari stepWorld supaya kunci diterapkan
+// SEBELUM world.step() (tidak ada satu frame pun blok tertopang ikut bergerak).
+// ════════════════════════════════════════════════════════════════════════════
+function terapkanAssembly(THREE, entries, statics) {
+    // Nomor grup collision DITETAPKAN ULANG tiap frame (bukan permanen).
+    // JEBAKAN terukur: nomor permanen habis lalu BERULANG setelah 15 assembly ->
+    // dua assembly berbeda berbagi bit -> filter salah -> drift MEMBESAR antar
+    // percobaan (0.18 -> 0.88 -> 2.39). setCollisionGroups dipanggil tiap frame,
+    // jadi menetapkan ulang tiap frame selalu konsisten.
+    collisionGroupOf.clear();
+    assemblySeq = 0;
+    const kotak = (m) => {
+      const he = halfExtentsOf(m);
+      const bd = bodyByMesh.get(m);
+      const t2 = bd ? bd.translation() : m.position;
+      return { min: { x: t2.x - he.x, y: t2.y - he.y, z: t2.z - he.z },
+               max: { x: t2.x + he.x, y: t2.y + he.y, z: t2.z + he.z } };
+    };
+    const daftar = [];
+    for (const e of entries) if (e && e.mesh) daftar.push(e.mesh);
+    for (const st of statics) if (st && st.mesh) daftar.push(st.mesh);
+    const cache = new Map(daftar.map((m) => [m, kotak(m)]));
+    const menempel = (a, b2) => {
+      const gx = Math.max(b2.min.x - a.max.x, a.min.x - b2.max.x);
+      const gy = Math.max(b2.min.y - a.max.y, a.min.y - b2.max.y);
+      const gz = Math.max(b2.min.z - a.max.z, a.min.z - b2.max.z);
+      const celah = [gx, gy, gz].filter((g) => g > 0);
+      const tumpuk = [gx, gy, gz].filter((g) => g <= 0);
+      if (celah.length > 1) return false;
+      if (celah.length === 1 && celah[0] > LENGKET_JARAK) return false;
+      return tumpuk.length + celah.length === 3;
+    };
+    // union-find kelompok sentuh
+    const induk = new Map(daftar.map((m) => [m, m]));
+    const cari = (m) => {
+      let r = m;
+      while (induk.get(r) !== r) r = induk.get(r);
+      while (induk.get(m) !== r) { const n2 = induk.get(m); induk.set(m, r); m = n2; }
+      return r;
+    };
+    const gabung = (x, yy) => { induk.set(cari(x), cari(yy)); };
+    for (let i2 = 0; i2 < daftar.length; i2++) {
+      for (let j2 = i2 + 1; j2 < daftar.length; j2++) {
+        if (menempel(cache.get(daftar[i2]), cache.get(daftar[j2]))) gabung(daftar[i2], daftar[j2]);
+      }
+    }
+    const kelompok = new Map();
+    for (const m of daftar) {
+      const k = cari(m);
+      if (!kelompok.has(k)) kelompok.set(k, []);
+      kelompok.get(k).push(m);
+    }
+    // ── OFFSET WELD (kunci rigid) ──
+    // Dokumen Roblox: assembly = part yang di-WELD (bukan yang sekadar bersentuhan).
+    // Terukur sebelum kunci: dua blok menempel yang jatuh bebas bergeser relatif
+    // sampai 0.2117 studs (kontak solver bukan ikatan kaku). Solusi paling dekat
+    // dengan Roblox (satu rigid body): non-root MENGIKUTI pose root dengan offset
+    // TETAP -> geser relatif 0 secara konstruksi.
+    const dipakai = new Set();
+    for (const anggota of kelompok.values()) {
+      const adaAnchored = anggota.some((m) => m.userData && m.userData.anchored !== false);
+      if (adaAnchored) {
+        // Offset weld dibekukan dari susunan ANCHORED yang persis (posisi di sini
+        // dikunci ke mesh). Terukur: bila offset baru dibuat saat kelompok pertama
+        // jatuh, drift frame 0-2 sudah terbakar (0.31 studs) sebelum kunci aktif.
+        if (anggota.length >= 2) {
+          // ROOT WAJIB STABIL SELAMANYA untuk kelompok ini (id terkecil). JEBAKAN
+          // terukur: root "volume terbesar" bisa BERGANTI antar frame (tie), offset
+          // direkam ulang dari posisi yang sudah melenceng -> drift membesar.
+          let rootA = anggota[0];
+          for (const m of anggota) if ((m.id || 0) < (rootA.id || 0)) rootA = m;
+          const rpA = rootA.position, rqAi = rootA.quaternion.clone().invert();
+          for (const m of anggota) {
+            if (m === rootA) { assemblyOffset.delete(m); continue; }
+            const recLama = assemblyOffset.get(m);
+            if (!recLama || recLama.root !== rootA) {
+              assemblyOffset.set(m, { root: rootA, off: m.position.clone().sub(rpA).applyQuaternion(rqAi), q: rqAi.clone().multiply(m.quaternion) });
+            }
+          }
+        }
+        for (const m of anggota) {
+          const body = bodyByMesh.get(m);
+          if (!body) continue;
+          // SISTEM ANTI UNANCHOR (permintaan pemilik 2026-12-15): "bila sedikit
+          // saja block anchored nyentuh block unanchored -> block TETAP DIAM".
+          // Jadi selama kelompok ini masih punya anggota anchored, SEMUA anggota
+          // (termasuk yang unanchored) dikunci diam di tempat.
+          // posisi PERSIS seperti mesh (bukan hasil solver) + tidak ada dorongan
+          body.setTranslation({ x: m.position.x, y: m.position.y, z: m.position.z }, true);
+          body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+          body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+          body.setGravityScale(0, true);
+          if (!body.isFixed()) { try { body.setBodyType(RAPIER.RigidBodyType.Fixed, true); } catch (e) {} }
+          assemblyLocked.add(m);
+        }
+        continue;
+      }
+      // Kelompok bebas: lepaskan kunci anchored lama (bug "tidak bisa jatuh").
+      // ── SISTEM ANTI UNANCHOR (permintaan pemilik 2026-12-15) ──
+      // "Selama masih ada yang nempel -> diam. Gap sekecil berapapun -> mode
+      //  unanchored, fisika masuk." Bila kelompok tak punya anggota anchored,
+      // body unanchored yang MASIH terkunci (Fixed) WAJIB Dynamic.
+      // JEBAKAN terukur: mereset kecepatan TIAP FRAME membuat blok bebas tak
+      // bisa mempercepat jatuh (melayang di y≈2). Reset HANYA saat transisi.
+      for (const m of anggota) {
+        const body = bodyByMesh.get(m);
+        if (!body) continue;
+        const sendiriAnchored = !(m.userData && m.userData.anchored === false);
+        if (sendiriAnchored) continue;             // blok anchored asli: biarkan
+        const transisi = body.isFixed() || assemblyLocked.has(m);
+        if (!transisi) continue;
+        assemblyLocked.delete(m);
+        body.setGravityScale(1, true);
+        try { body.setBodyType(RAPIER.RigidBodyType.Dynamic, true); } catch (e) {}
+        body.setLinearDamping(0);
+        body.setAngularDamping(0.35);
+        body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        body.wakeUp();
+      }
+      if (anggota.length < 2) { if (anggota[0]) assemblyOffset.delete(anggota[0]); continue; }
+      // root stabil = volume terbesar (tie -> urutan pertama)
+      let root = anggota[0];
+      for (const m of anggota) if ((m.id || 0) < (root.id || 0)) root = m;
+      const rb = bodyByMesh.get(root);
+      if (!rb) continue;
+      // kelompok "baru": belum ada offset untuk anggota ini terhadap root ini
+      // ── COLLISION FILTERING ANTAR ANGGOTA ASSEMBLY ──
+      // Part dalam satu assembly Roblox tidak bertabrakan satu sama lain.
+      // Terukur (sebelum ini): dua blok menempel yang jatuh bebas saling
+      // mendorong (dx 0.22) walau pose sudah dikunci -> kelompok pecah.
+      // Semantik Rapier: groups = (membership << 16) | filter. Dua collider
+      // bertabrakan bila (m1 & f2) != 0 DAN (m2 & f1) != 0.
+      // JEBAKAN (terukur dari kode sendiri): filter yang MEMUAT bit grup sendiri
+      // membuat anggota tetap saling bertabrakan. Aturan benar:
+      //   membership = bit grup sendiri | bit dunia (0x0001)
+      //   filter     = SEMUA bit KECUALI bit grup sendiri
+      let grup = collisionGroupOf.get(root);
+      if (grup === undefined) {
+        grup = assemblySeq;
+        assemblySeq = (assemblySeq + 1) % 15;
+        collisionGroupOf.set(root, grup);
+      }
+      const bitGrup = 1 << (grup + 1);           // bit 1..15 (bit 0 = dunia)
+      const groupsAnggota = (((bitGrup | 0x0001) & 0xFFFF) << 16) | ((~bitGrup) & 0xFFFF);
+      for (const m of anggota) {
+        const bd = bodyByMesh.get(m);
+        if (!bd) continue;
+        for (let ci = 0; ci < bd.numColliders(); ci++) {
+          const col = bd.collider(ci);
+          if (col) col.setCollisionGroups(groupsAnggota);
+        }
+      }
+      // JEBAKAN (terukur: drift 0.448 walau offset sudah benar): memakai
+      // root.position = posisi MESH = frame SEBELUMNYA, bukan pose body root
+      // saat ini -> non-root selalu tertinggal satu frame -> menumpuk jadi drift.
+      // Selalu baca pose TERKINI dari body root (rb), bukan dari mesh.
+      const rt = rb.translation(), rr = rb.rotation();
+      const rp = new THREE.Vector3(rt.x, rt.y, rt.z);
+      const rq = new THREE.Quaternion(rr.x, rr.y, rr.z, rr.w);
+      const rqi = rq.clone().invert();
+      const rv = rb.linvel(), ra = rb.angvel();
+      for (const m of anggota) {
+        dipakai.add(m);
+        if (m === root) continue;
+        const body = bodyByMesh.get(m);
+        if (!body) continue;
+        let rec = assemblyOffset.get(m);
+        if (rec && rec.root === root) {
+          // Offset lama dari hysteresis hanya sah bila blok memang masih di tempat
+          // relatif yang sama (bukan dipindah user). Bila menyimpang jauh -> buang.
+          const cek = rec.off.clone().applyQuaternion(rq).add(rp);
+          const bt2 = body.translation();
+          if (Math.hypot(cek.x - bt2.x, cek.y - bt2.y, cek.z - bt2.z) > 1.0) rec = null;
+        }
+        if (!rec || rec.root !== root) {
+          // JEBAKAN (terukur: drift 0.083 sisa): offset dari m.position (MESH =
+          // frame sebelumnya) dikurangi pose body root (frame ini) mencampur dua
+          // waktu -> offset salah sejak lahir. Offset WAJIB dari pose BODY
+          // keduanya pada INSTANT yang sama.
+          const bt = body.translation(), brr = body.rotation();
+          const bp = new THREE.Vector3(bt.x, bt.y, bt.z);
+          const bq = new THREE.Quaternion(brr.x, brr.y, brr.z, brr.w);
+          rec = { root, off: bp.sub(rp).applyQuaternion(rqi), q: rqi.clone().multiply(bq) };
+          assemblyOffset.set(m, rec);
+        }
+        const target = rec.off.clone().applyQuaternion(rq).add(rp);
+        const tq = rq.clone().multiply(rec.q);
+        body.setTranslation({ x: target.x, y: target.y, z: target.z }, true);
+        body.setRotation({ x: tq.x, y: tq.y, z: tq.z, w: tq.w }, true);
+        body.setLinvel(rv, true);
+        body.setAngvel(ra, true);
+      }
+    }
+    assemblyDipakai = dipakai;
+}
+
+/** Hysteresis offset weld + hidupkan collider yang tak lagi dipakai assembly.
+ *  Dipanggil SETELAH world.step() (bukan bagian dari kunci). */
+function bersihkanAssembly() {
+    const dipakai = assemblyDipakai;
+    // HYSTERESIS (terukur: drift 0.16 sisa): kelompok pecah SESAAAT saat mendarat
+    // (tabrakan menyelip di antara dua blok) -> offset dihapus -> dibuat ulang dari
+    // posisi yang sudah menyimpang -> penyimpangan TERBEKUK permanen.
+    // Offset dipertahankan selama beberapa frame setelah tidak terpakai.
+    for (const [m, rec] of [...assemblyOffset.entries()]) {
+      if (dipakai.has(m)) { rec.idle = 0; continue; }
+      rec.idle = (rec.idle || 0) + 1;
+      if (rec.idle > 180) assemblyOffset.delete(m);
+    }
+    // Collider yang tadi dinonaktifkan karena assembly WAJIB hidup lagi begitu
+    // blok keluar dari assembly (mis. user memisahkan blok).
+    for (const m of [...colliderDisabled]) {
+      if (dipakai.has(m)) continue;
+      colliderDisabled.delete(m);
+      const bd = bodyByMesh.get(m);
+      if (!bd) continue;
+      for (let ci = 0; ci < bd.numColliders(); ci++) {
+        const col = bd.collider(ci);
+        if (col) { try { col.setEnabled(true); } catch (e) {} }
+      }
+    }
 }
 
 /** Hapus SEMUA body (dipakai tes untuk isolasi antar-skenario). */

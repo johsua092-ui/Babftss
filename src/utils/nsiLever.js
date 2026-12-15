@@ -21,7 +21,7 @@
 
 export const NSI_LV_SLUG = 'lever';
 export const NSI_LV_NAME = 'Lever';
-export const NSI_LV_SIZE = [1.65, 1.65, 0.40];
+export const NSI_LV_SIZE = [2.253, 2.253, 0.40];
 
 // Warna status ujung tuas (spec Claude: merah/hijau jenuh).
 export const LV_RED = '#E40000';
@@ -61,8 +61,12 @@ export const LV_OFF_TILT = 45 * Math.PI / 180;
 export const LV_ON_TILT = -45 * Math.PI / 180;
 export const LV_ANIM_MS = 420;
 
-// bbox BODI statis (dipakai offset penempatan; tuas menonjol di luar).
-export const LV_BBOX = [1.65, 1.65, 0.40];
+// bbox untuk offset penempatan dan HITBOX fisika.
+// ATURAN MUTLAK PEMILIK (2026-12-15): "ikut bentuk yang terlihat aja dulu, nanti
+// user kaget kalau gak sama dengan apa yang dilihatnya". Tuas menonjol di luar
+// bodi (terukur bbox terlihat 2.253 x 2.253 x 0.40 pada OFF maupun ON), jadi
+// hitbox WAJIB mengikuti yang TERLIHAT, bukan bodi 1.65.
+export const LV_BBOX = [2.253, 2.253, 0.40];
 
 // ══════════════════════════════════════════════════════════════════════════
 // PRIMITIF
@@ -324,6 +328,37 @@ export function makeLeverGeometry(THREE, state) {
   return _build(THREE, faces, cols, scales, masks);
 }
 
+/**
+ * Geometri untuk HITBOX fisika = SELURUH yang terlihat (bodi + tuas + ujung
+ * tuas pada kedua sudut), bukan hanya bodi.
+ * ATURAN MUTLAK PEMILIK (2026-12-15): "ikut bentuk yang terlihat aja dulu,
+ * nanti user kaget kalau gak sama dengan apa yang dilihatnya ... begitu juga
+ * dengan NSI level 3 mendatang".
+ * Bodi saja = 1.65 x 1.65 x 0.40, padahal yang terlihat 2.253 x 2.253 x 0.40
+ * -> blok tampak tidak menyentuh padahal bersentuhan.
+ */
+export function makeLeverHitboxGeometry(THREE) {
+  // ⚠️ JEBAKAN (terukur): menggabungkan geometri OFF + ON menghasilkan 2.857 -
+  // tuas TIDAK PERNAH berada di dua posisi sekaligus, jadi gabungan itu membuat
+  // "dinding tak terlihat" 0.3 di kedua sisi. Yang benar: maksimum PER SUMBU
+  // dari kedua keadaan (= 2.253, persis bentuk saat dilihat).
+  const ukuran = [0, 0, 0];
+  let geo = null;
+  for (const on of [false, true]) {
+    const g = makeLeverGeometry(THREE, on ? 'on' : 'off');
+    if (!g) continue;
+    if (!g.boundingBox) g.computeBoundingBox();
+    const bb = g.boundingBox;
+    ukuran[0] = Math.max(ukuran[0], bb.max.x - bb.min.x);
+    ukuran[1] = Math.max(ukuran[1], bb.max.y - bb.min.y);
+    ukuran[2] = Math.max(ukuran[2], bb.max.z - bb.min.z);
+    if (!geo) geo = g; else g.dispose();
+  }
+  if (!geo) return makeLeverGeometry(THREE, 'off');
+  geo.userData.ukuranTerlihat = ukuran;
+  return geo;
+}
+
 // ══════════════════════════════════════════════════════════════════════════
 // RUNTIME
 // ══════════════════════════════════════════════════════════════════════════
@@ -373,6 +408,18 @@ export function attachLeverParts(THREE, block, on) {
 
   group.add(bar, tip);
   block.add(group);
+
+  // ATURAN MUTLAK PEMILIK (2026-12-15): hitbox = yang TERLIHAT (bodi + tuas).
+  // Ukuran lokal (belum di-scale); physicsRapier mengalikannya dengan scale.
+  try {
+    const hg2 = makeLeverHitboxGeometry(THREE);
+    const uk = hg2 && (hg2.userData.ukuranTerlihat || (hg2.boundingBox && [
+      hg2.boundingBox.max.x - hg2.boundingBox.min.x,
+      hg2.boundingBox.max.y - hg2.boundingBox.min.y,
+      hg2.boundingBox.max.z - hg2.boundingBox.min.z]));
+    if (uk) block.userData.__hitboxSize = uk;
+    if (hg2 && hg2.dispose) hg2.dispose();
+  } catch (e) {}
 
   block.userData.isLever = true;
   // BAB 300: `onAngle`/`offAngle` per blok (blok hasil cermin bertanda balik).
