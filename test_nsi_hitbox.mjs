@@ -6,6 +6,7 @@
 import * as BS from './src/utils/blockShapes.js';
 import * as LV from './src/utils/nsiLever.js';
 import * as NBS from './src/utils/nsiBigSwitch.js';
+import * as SB from './src/utils/nsiSoccerBall.js';
 import { BLOCK_LIBRARY } from './src/utils/blockMaterials.js';
 const THREE = await import('./node_modules/three/build/three.module.js');
 let pass = 0, fail = 0;
@@ -57,6 +58,7 @@ for (const b of nsiLib.filter((x) => x.nsiLevel === 3)) {
   m.userData = { blockSlug: b.slug, anchored: true };
   try { if (b.slug === 'lever') LV.attachLeverParts(THREE, m, false); } catch (e) {}
   try { if (b.slug === 'big_switch') NBS.attachBigSwitchParts(THREE, m, false); } catch (e) {}
+  try { if (b.slug === 'soccer_ball') SB.attachSoccerBall(THREE, m); } catch (e) {}
   m.updateMatrixWorld(true);
   const bb = new THREE.Box3().setFromObject(m);
   const sz = new THREE.Vector3(); bb.getSize(sz);

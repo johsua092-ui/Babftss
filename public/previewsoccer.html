@@ -1,0 +1,58 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Preview Soccer Ball</title>
+<style>html,body{margin:0;background:#1b2028;overflow:hidden}canvas{display:block}</style>
+</head>
+<body>
+<script type="module">
+// Preview Soccer Ball (lokal, verifikasi visual + brainstorming Claude).
+// Satu sudut per gambar, memakai geometri ASLI nsiSoccerBall.js.
+import * as THREE from '/node_modules/three/build/three.module.js';
+import { makeSoccerGeometry, makeSoccerMaterials } from '/src/utils/nsiSoccerBall.js';
+
+const params = new URLSearchParams(location.search);
+const view = params.get('view') || 'iso';
+
+const W = 900, H = 900;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(W, H);
+renderer.setPixelRatio(1);
+renderer.setClearColor(0x1b2028, 1);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1b2028);
+scene.add(new THREE.AmbientLight(0xffffff, 1.5));
+const d1 = new THREE.DirectionalLight(0xffffff, 1.6); d1.position.set(2, 4, 2);
+const d2 = new THREE.DirectionalLight(0xffffff, 0.7); d2.position.set(-2, 2, -2);
+scene.add(d1, d2);
+
+const geo = makeSoccerGeometry(THREE);
+const mesh = new THREE.Mesh(geo, makeSoccerMaterials(THREE));
+scene.add(mesh);
+
+const grid = new THREE.GridHelper(6, 12, 0x4a5566, 0x2e3644);
+grid.position.y = -0.60;
+scene.add(grid);
+
+const dirs = {
+  iso:      [0.85, 0.72, 0.85],
+  iso2:     [-0.8, 0.55, 0.85],
+  top:      [0.0001, 1, 0.0001],
+  frontflat:[0, 0, 1],
+  side:     [1, 0, 0.0001],
+  side2:    [-1, 0, 0.0001],
+};
+const d = dirs[view] || dirs.iso;
+const isOrtho = (view === 'side' || view === 'side2' || view === 'frontflat' || view === 'top');
+const camera = isOrtho
+  ? new THREE.OrthographicCamera(-0.84, 0.84, 0.84, -0.84, 0.01, 100)
+  : new THREE.PerspectiveCamera(28, 1, 0.01, 100);
+camera.position.set(d[0], d[1], d[2]).normalize().multiplyScalar(4);
+camera.lookAt(0, 0, 0);
+camera.aspect = W / H; camera.updateProjectionMatrix();
+renderer.render(scene, camera);
+window.__READY = true;
+</script>
+</body>
+</html>

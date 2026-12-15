@@ -73,6 +73,8 @@ import {
 } from '../utils/nsiDisplay.js';
 // bab 326: Glue (#22) - output mechanical sekali pakai (hilang).
 import { NSI_GLUE_SLUG, GLUE_KLIK_RANGE_BLOCK, attachGlueParts, mulaiHilangGlue, stepGlue, paintGlue } from '../utils/nsiGlue.js';
+// NSI L3 #5: Soccer Ball - tendang E (HANYA mode avatar), lompat-pantul-gelinding-rem.
+import { NSI_SOCCER_SLUG, SOCCER_TENDANG_RANGE_BLOCK, SOCCER_PROMPT, attachSoccerBall, tendangBola, stepSoccerBall } from '../utils/nsiSoccerBall.js';
 import { ConvexGeometry } from 'three/examples/jsm/geometries/ConvexGeometry.js';
 // bab 287: Big Switch (NSI L3 #43) — bodi trapesium + tuas rel, indikator
 // MERAH (mati) / HIJAU (memberi daya), klik-toggle + animasi 420 ms.
@@ -340,6 +342,7 @@ const CLONE_PART_BUILDERS = {
   // bab 326: Glue — status hilang ikut; Glue yang sudah hilang TETAP hilang.
   glue: (THREE, dst) => {
     attachGlueParts(THREE, dst, (pts) => new ConvexGeometry(pts));
+    try { if (dst.userData && dst.userData.blockSlug === NSI_SOCCER_SLUG) attachSoccerBall(THREE, dst); } catch (e) {}
     const st = dst && dst.userData && dst.userData.glue;
     if (st && st.hilang) { dst.visible = false; }
     return dst;
@@ -16038,7 +16041,36 @@ Now you can apply Displacement for detailed effect.`);
       else if (k === 's') keys.s = true;
       else if (k === 'd') keys.d = true;
       else if (k === 'q') keys.q = true;
-      else if (k === 'e') keys.e = true;
+      else if (k === 'e') {
+        keys.e = true;
+        // NSI L3 #5 SOCCER BALL: E = TENDANG, HANYA di MODE AVATAR (perintah
+        // pemilik 2026-12-15). Di mode kamera E tetap = terbang naik.
+        if (threeRef.current && threeRef.current.avatarMode && !e.repeat) {
+          const _avS = threeRef.current.avatar;
+          let _bola = null, _bolaD = SOCCER_TENDANG_RANGE_BLOCK;
+          const _blS = threeRef.current.blocks || [];
+          for (let _i = 0; _i < _blS.length; _i++) {
+            const _b = _blS[_i];
+            if (!_b || !_b.userData || !_b.userData.isSoccerBall) continue;
+            // jarak ke PERMUKAAN bola (bukan ke titik pusat) supaya adil
+            const _d = _avS ? Math.max(0, _b.position.distanceTo(_avS.position) - 0.5) : 1e9;
+            if (_d <= _bolaD) { _bolaD = _d; _bola = _b; }
+          }
+          if (_bola && _avS) {
+            e.preventDefault();
+            // arah tendang = menjauh dari avatar (bola pergi dari user)
+            const _arah = _bola.position.clone().sub(_avS.position).setY(0).normalize();
+            try {
+              // tendang = otomatis unanchor (perintah pemilik); lewat jalur app
+              // supaya body ikut bangun dengan benar.
+              if (_bola.userData.anchored !== false) {
+                try { setPhysicsOption('anchor', _bola, false); } catch (err) {}
+              }
+              tendangBola(THREE, _bola, true, { x: _arah.x, z: _arah.z });
+            } catch (err) {}
+          }
+        }
+      }
       else if (e.key === 'Shift') { keys.shift = true; if (!shiftHeldRef.current) { shiftHeldRef.current = true; setShiftHeld(true); } }
       else if (e.code === 'Space' || e.key === ' ') {
         if (!e.repeat) keys.space = true;
@@ -16054,6 +16086,33 @@ Now you can apply Displacement for detailed effect.`);
       }
       // ── bab 212 (PERMINTAAN USER): F = DUDUK/BERDIRI di NSI Seat/Chair/Throne
       //    saat mode avatar. Arah duduk mengikuti panah hijau (quaternion block).
+      // NSI L3 #5 SOCCER BALL: E = TENDANG, HANYA di MODE AVATAR (perintah
+      // pemilik 2026-12-15). Di mode kamera E tetap = terbang naik, tidak menendang.
+      else if (k === 'e' && threeRef.current && threeRef.current.avatarMode && !e.repeat) {
+        const _avS = threeRef.current.avatar;
+        let _bola = null, _bolaD = SOCCER_TENDANG_RANGE_BLOCK;
+        const _blS = threeRef.current.blocks || [];
+        for (let _i = 0; _i < _blS.length; _i++) {
+          const _b = _blS[_i];
+          if (!_b || !_b.userData || !_b.userData.isSoccerBall) continue;
+          // jarak ke PERMUKAAN bola (bukan ke titik pusat) supaya bola besar/ kecil adil
+          const _d = _avS ? Math.max(0, _b.position.distanceTo(_avS.position) - 0.5) : 1e9;
+          if (_d <= _bolaD) { _bolaD = _d; _bola = _b; }
+        }
+        if (_bola && _avS) {
+          e.preventDefault();
+          // arah tendang = menjauh dari avatar (bola pergi dari user)
+          const _arah = _bola.position.clone().sub(_avS.position).setY(0).normalize();
+          try {
+            // tendang = otomatis unanchor (perintah pemilik); pakai jalur app agar
+            // body ikut bangun dengan benar.
+            if (_bola.userData.anchored !== false) {
+              try { setPhysicsOption('anchor', _bola, false); } catch (err) {}
+            }
+            tendangBola(THREE, _bola, true, { x: _arah.x, z: _arah.z });
+          } catch (err) {}
+        }
+      }
       else if (k === 'f' && threeRef.current && threeRef.current.avatarMode) {
         e.preventDefault();
         if (!e.repeat) {
@@ -16366,11 +16425,49 @@ Now you can apply Displacement for detailed effect.`);
             _btn.style.display = 'none';
           }
         } catch (_) {}
+        // NSI L3 #5 SOCCER BALL: prompt "tekan E untuk tendang" - HANYA mode
+        // avatar (perintah pemilik). Di mode kamera prompt TIDAK muncul dan E
+        // tidak pernah menendang.
+        try {
+          const _av2 = threeRef.current.avatar;
+          if (!_av2) throw 0;
+          if (!_av2.userData.kickBtn) {
+            const _el = document.createElement('div');
+            _el.innerHTML = '<span style="font-family:Orbitron,sans-serif;font-weight:700;font-size:14px;color:#7dd3fc">E</span>' +
+              '<span style="font-family:Inter,sans-serif;font-size:13px;color:#e8ecf4;margin-left:8px">' + SOCCER_PROMPT.replace(/^tekan E untuk /i, '') + '</span>';
+            _el.style.cssText = 'position:fixed;display:none;pointer-events:none;z-index:60;' +
+              'padding:9px 16px;border-radius:12px;background:rgba(14,20,32,0.92);border:1px solid #38bdf8;' +
+              'box-shadow:0 0 18px rgba(56,189,248,0.35);backdrop-filter:blur(8px);' +
+              'transform:translate(-50%,-100%);user-select:none;white-space:nowrap';
+            document.body.appendChild(_el);
+            _av2.userData.kickBtn = _el;
+          }
+          const _kb = _av2.userData.kickBtn;
+          let _best = null, _bestD = SOCCER_TENDANG_RANGE_BLOCK;
+          const _bl2 = threeRef.current.blocks || [];
+          for (let _i = 0; _i < _bl2.length; _i++) {
+            const b = _bl2[_i];
+            if (!b || !b.userData || !b.userData.isSoccerBall) continue;
+            const _d = b.position.distanceTo(_av2.position);
+            if (_d < _bestD) { _bestD = _d; _best = b; }
+          }
+          if (_best) {
+            const _v = new THREE.Vector3(_best.position.x, _best.position.y + 1.1, _best.position.z);
+            _v.project(camera);
+            if (_v.z < 1) {
+              _kb.style.display = 'block';
+              _kb.style.left = Math.round((_v.x * 0.5 + 0.5) * renderer.domElement.clientWidth) + 'px';
+              _kb.style.top = Math.round((-_v.y * 0.5 + 0.5) * renderer.domElement.clientHeight) + 'px';
+            } else { _kb.style.display = 'none'; }
+          } else { _kb.style.display = 'none'; }
+        } catch (_) {}
       } else {
         // bab 212: keluar avatar mode → sembunyikan tombol duduk melayang
         try {
           const _av = threeRef.current.avatar;
           if (_av && _av.userData.sitBtn) _av.userData.sitBtn.style.display = 'none';
+          // mode kamera: prompt tendang WAJIB tidak muncul.
+          if (_av && _av.userData.kickBtn) _av.userData.kickBtn.style.display = 'none';
         } catch (_) {}
         const _shiftForFly = keys.shift && !(typeof window !== 'undefined' && window.innerWidth >= 768
           && shiftHeldRef.current && GIZMO_TOOLS.includes(toolRef.current));
@@ -16546,7 +16643,21 @@ Now you can apply Displacement for detailed effect.`);
                 if (cb) cb(b);
                 continue;
               }
-              if (b.userData && b.userData.anchored === false) {
+              if (b.userData && b.userData.isSoccerBall) {
+                // SOCCER BALL: MESH = SUMBER KEBENARAN (geraknya dikelola
+                // stepSoccerBall, bukan solver). Terukur: bila ikut jalur fisika
+                // biasa, stepWorld menimpa posisi mesh dengan body Rapier tiap
+                // frame (y 5.59 -> 3.63, z 1.50 -> 0) -> bola seolah tidak
+                // tertendang. Body hanya pembawa collider: posisinya MENGIKUTI
+                // mesh, dan bola tidak pernah masuk movingEntries.
+                const _bd = ensureBody(b);
+                if (_bd) {
+                  _bd.setTranslation({ x: b.position.x, y: b.position.y, z: b.position.z }, true);
+                  _bd.setLinvel({ x: 0, y: 0, z: 0 }, false);
+                  _bd.setAngvel({ x: 0, y: 0, z: 0 }, false);
+                }
+                statics.push({ mesh: b });
+              } else if (b.userData && b.userData.anchored === false) {
                 movingEntries.push({ mesh: b, body: ensureBody(b) });
               } else {
                 statics.push({ mesh: b });
@@ -16845,6 +16956,13 @@ Now you can apply Displacement for detailed effect.`);
               } else {
                 try { stepGlue(THREE, _glB, Date.now()); } catch (e) {}
               }
+            }
+          }
+          // Soccer Ball: gerak bola (lompat -> memantul -> menggelinding -> rem).
+          for (let _sbI = 0; _sbI < _blocks.length; _sbI++) {
+            const _sbB = _blocks[_sbI];
+            if (_sbB && _sbB.userData && _sbB.userData.isSoccerBall && _sbB.userData.sb && _sbB.userData.sb.aktif) {
+              try { stepSoccerBall(THREE, _sbB, _dt); } catch (e) {}
             }
           }
           for (let _dsI = 0; _dsI < _blocks.length; _dsI++) {
@@ -18630,6 +18748,10 @@ Now you can apply Displacement for detailed effect.`);
           if (blockDef.slug === NSI_GLUE_SLUG) {
             try { attachGlueParts(THREE, block, (pts) => new ConvexGeometry(pts)); }
             catch (e) { console.warn('[glue] bagian gagal:', e && e.message); }
+          }
+          if (blockDef.slug === NSI_SOCCER_SLUG) {
+            try { attachSoccerBall(THREE, block); }
+            catch (e) { console.warn('[soccer] bagian gagal:', e && e.message); }
           }
           // ── NSI SENSOR BLOCK L3 #6 (bab 305) ──
           // Default MERAH (off) + collision OFF (tembus) sesuai perintah
@@ -20535,6 +20657,10 @@ Now you can apply Displacement for detailed effect.`);
             try { attachGlueParts(THREE, b, (pts) => new ConvexGeometry(pts)); }
             catch (e) { console.warn('[glue] addBlock bagian gagal:', e && e.message); }
           }
+          if (slug === NSI_SOCCER_SLUG) {
+            try { attachSoccerBall(THREE, b); }
+            catch (e) { console.warn('[soccer] addBlock bagian gagal:', e && e.message); }
+          }
           scene.add(b);
           threeRef.current.blocks.push(b);
           try { registerBlockMeta(THREE, b); } catch (e2) {}
@@ -20846,6 +20972,7 @@ Now you can apply Displacement for detailed effect.`);
         if (s.blockSlug === NSI_GLUE_SLUG || s.glueHilang !== null && s.glueHilang !== undefined) {
           try {
             attachGlueParts(THREE, block, (pts) => new ConvexGeometry(pts));
+            try { if (block.userData && block.userData.blockSlug === NSI_SOCCER_SLUG) attachSoccerBall(THREE, block); } catch (e) {}
             if (s.paintColor) { try { paintGlue(THREE, block, s.paintColor); } catch (e) {} }
             if (s.glueHilang === true) {
               mulaiHilangGlue(THREE, block, { now: 0 });

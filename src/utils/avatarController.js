@@ -306,6 +306,12 @@ export function updateAvatarPhysics(
   if (keys.a) moveDir.sub(right);
 
   const isMoving = moveDir.lengthSq() > 0.0001;
+  // SPRINT (permintaan pemilik 2026-12-15): maju sambil menahan SHIFT = lari.
+  // Hanya saat benar-benar bergerak di tanah (bukan terbang/duduk).
+  u.sprint = !!(keys.shift && isMoving && !sittingNow && !u.flyEnabled);
+  // PERMINTAAN PEMILIK (2026-12-16): lari = 2x kecepatan jalan (bukan 1.8x).
+  if (u.sprint) u.kecepatanSekarang = u.walkSpeed * 2;
+  else u.kecepatanSekarang = u.walkSpeed;
   if (sittingNow) {
     // Duduk: pose dijaga oleh handler di atas — jangan diganggu walk/idle lerp
   } else if (isMoving && !u.flyEnabled) {
@@ -320,12 +326,49 @@ export function updateAvatarPhysics(
 
     // Animasi Langkah Kaki & Ayunan Tangan (R6 Walk Cycle)
     // Kaki mengayun bebas di bawah pinggul (Y <= 2.0), sama sekali tidak menabrak torso/perut!
-    u.walkTimer += dt * 11;
-    const swing = Math.sin(u.walkTimer) * 0.52;
+    // SPRINT (permintaan pemilik 2026-12-15): maju sambil menahan SHIFT = berlari.
+    // Animasi lari: langkah LEBIH CEPAT (1.8x), ayunan LEBIH LEBAR (0.78), badan
+    // CONDONG KE DEPAN (rotation.x negatif = depan menurut konvensi R6 ini:
+    // sumbu +Z avatar menghadap gerak; condong pakai pivot pinggang).
+    const sprint = !!(u.sprint);
+    u.walkTimer += dt * (sprint ? 11 * 1.8 : 11);
+    const ayunan = sprint ? 0.78 : 0.52;
+    const swing = Math.sin(u.walkTimer) * ayunan;
     if (u.leftLeg) u.leftLeg.rotation.x = swing;
     if (u.rightLeg) u.rightLeg.rotation.x = -swing;
-    if (u.leftArm) u.leftArm.rotation.x = -swing * 0.8;
-    if (u.rightArm) u.rightArm.rotation.x = swing * 0.8;
+    if (u.leftArm) u.leftArm.rotation.x = -swing * (sprint ? 0.95 : 0.8);
+    if (u.rightArm) u.rightArm.rotation.x = swing * (sprint ? 0.95 : 0.8);
+    // ── ANIMASI LARI (permintaan pemilik 2026-12-16: "seperti striker pada
+    //    lapangan sungguhan": postur MEMBUNGKUK 15 derajat, TANGAN BERAYUN,
+    //    KEPALA GELENG-GELENG 5 derajat kanan-kiri) ──
+    // Bungkuk diterapkan ke SELURUH badan (grup avatar) memakai pivot pinggang,
+    // bukan hanya torso, supaya punggung-lengan-kepala ikut satu postur.
+    const derajat = Math.PI / 180;
+    if (sprint) {
+      const bob = Math.abs(Math.sin(u.walkTimer)) * 0.16;
+      u._bob = (u._bob || 0) + (bob - (u._bob || 0)) * Math.min(1, 10 * dt);
+      // ayunan tangan lebih hidup (ikut fase kaki berlawanan)
+      const ayunTangan = Math.sin(u.walkTimer) * 1.05;
+      if (u.leftArm) u.leftArm.rotation.x = -ayunTangan;
+      if (u.rightArm) u.rightArm.rotation.x = ayunTangan;
+    } else {
+      u._bob = (u._bob || 0) + (0 - (u._bob || 0)) * Math.min(1, 10 * dt);
+    }
+    // bob diterapkan ke TORSO + kepala + lengan saja (kaki tetap menapak).
+    if (u.torso) u.torso.position.y = (u.torsoBaseY === undefined ? (u.torsoBaseY = u.torso.position.y) : u.torsoBaseY) + u._bob;
+    if (u.head) u.head.position.y = (u.headBaseY === undefined ? (u.headBaseY = u.head.position.y) : u.headBaseY) + u._bob;
+    if (u.leftArm) u.leftArm.position.y = (u.leftArmBaseY === undefined ? (u.leftArmBaseY = u.leftArm.position.y) : u.leftArmBaseY) + u._bob;
+    if (u.rightArm) u.rightArm.position.y = (u.rightArmBaseY === undefined ? (u.rightArmBaseY = u.rightArm.position.y) : u.rightArmBaseY) + u._bob;
+    // postur striker: bungkuk 15 derajat (lerp halus, kembali tegak saat berhenti)
+    // ⚠️ rotation.x diterapkan di akhir fungsi (bagian pose) - JANGAN tulis di sini.
+    const bungkukTarget = sprint ? 15 * derajat : 0;
+    u._bungkuk = (u._bungkuk || 0) + (bungkukTarget - (u._bungkuk || 0)) * Math.min(1, 8 * dt);
+    if (u.torso) u.torso.rotation.x = 0;
+    // kepala geleng-geleng +-5 derajat kanan-kiri mengikuti langkah
+    if (u.head) {
+      const gelengTarget = sprint ? Math.sin(u.walkTimer) * 5 * derajat : 0;
+      u.head.rotation.y = gelengTarget;
+    }
     // ══ bab 215 (REVISI USER ke-2: "masih gondal-gandul ke kiri sebagai 1
     //    kesatuan utuh, ih serem") — SEMUA animasi prosedural level badan
     //    DIHAPUS (bob |sin| + condong rotation.x). Model kustom = 1 part
@@ -416,7 +459,7 @@ export function updateAvatarPhysics(
 
   // 2. PROSES HORIZONTAL MOVEMENT + WALL / CLIFF / BLOCK COLLISION
   if (isMoving && !sittingNow) {
-    const totalStep = u.walkSpeed * dt;
+    const totalStep = (u.kecepatanSekarang || u.walkSpeed) * dt;
     let stepX = moveDir.x * totalStep;
     let stepZ = moveDir.z * totalStep;
     const avY = avatar.position.y;
@@ -550,7 +593,10 @@ export function updateAvatarPhysics(
     // membuat punggung jatuh ke belakang = telentang. Karena itu tandanya
     // dibalik di sini.
     const _pitchY = Math.asin(Math.max(-1, Math.min(1, flyDir.y)));
-    const pitchTarget = isFlying ? (Math.PI * 0.46) + _pitchY * 0.45 : 0;
+    const pitchTarget = isFlying ? (Math.PI * 0.46) + _pitchY * 0.45 : (u._bungkuk || 0);
+    // JEBAKAN (terukur): baris ini MENIMPA rotation.x setiap frame. Postur lari
+    // (_bungkuk, 15 derajat) WAJIB diikutkan di sini - dulu ditulis sebelum
+    // baris ini lalu terhapus -> bungkuk terukur 0 derajat.
     avatar.rotation.x += (pitchTarget - avatar.rotation.x) * Math.min(1.0, 8.0 * dt);
 
     // Tangan menjulur ke depan, kaki lurus ke belakang (gaya superman)
@@ -578,8 +624,15 @@ export function updateAvatarPhysics(
       u.isGrounded = false;
       if (u.vy === 0) u.vy = -2.0;
     }
-  } else if (Math.abs(avatar.rotation.x) > 0.0001) {
+  } else if (!u.sprint && Math.abs(avatar.rotation.x) > 0.0001) {
+    // ⚠️ JEBAKAN (terukur): dulu baris ini MENGHAPUS pitch setiap frame sehingga
+    // postur lari (15 derajat) tak pernah terlihat. Kini hanya menegakkan saat
+    // TIDAK lari; pitch lari dikelola di bagian pose.
     avatar.rotation.x = 0;
+  } else if (u.sprint) {
+    // postur lari diterapkan di sini (penimpa terakhir sudah dilewati)
+    const _pitchLari = u._bungkuk || 0;
+    avatar.rotation.x += (_pitchLari - avatar.rotation.x) * Math.min(1.0, 8.0 * dt);
   }
 
   // 3. JUMP & GRAVITASI (Vertical Physics)
