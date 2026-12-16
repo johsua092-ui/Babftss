@@ -169,11 +169,19 @@ export default function ChangeAvatarModal({ open, onClose, skin, onApplySkin, on
                   transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
                 }}
               >
-                {/* pratinjau mini: kepala + torso + kaki */}
-                <div style={{ display: 'flex', justifyContent: 'center', gap: 2, marginBottom: 5 }}>
-                  <span style={{ width: 8, height: 8, borderRadius: 2, background: sk.head }} />
-                  <span style={{ width: 10, height: 14, borderRadius: 2, background: sk.torso }} />
-                  <span style={{ width: 8, height: 8, borderRadius: 2, background: sk.legs, alignSelf: 'flex-end' }} />
+                {/* pratinjau: avatar kotak ala Roblox (kepala, torso + 2 tangan,
+                    2 kaki) - bukan 3 kotak acak (laporan pemilik 2026-12-16). */}
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1, marginBottom: 5 }}>
+                  <span style={{ width: 10, height: 9, borderRadius: 1.5, background: sk.head }} />
+                  <span style={{ display: 'flex', gap: 1 }}>
+                    <span style={{ width: 4, height: 12, borderRadius: 1.5, background: sk.arms }} />
+                    <span style={{ width: 12, height: 12, borderRadius: 1.5, background: sk.torso }} />
+                    <span style={{ width: 4, height: 12, borderRadius: 1.5, background: sk.arms }} />
+                  </span>
+                  <span style={{ display: 'flex', gap: 1 }}>
+                    <span style={{ width: 5, height: 10, borderRadius: 1.5, background: sk.legs }} />
+                    <span style={{ width: 5, height: 10, borderRadius: 1.5, background: sk.legs }} />
+                  </span>
                 </div>
                 <div style={{ fontSize: 10, fontWeight: 600, color: active ? '#fde68a' : '#cbd5e1' }}>
                   {sk.name}

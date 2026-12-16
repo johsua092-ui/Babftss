@@ -45,8 +45,11 @@ const timeBtnStyle = (active, accent, locked) => ({
 });
 
 const ACCENT = {
-  scene: '#f59e0b',
-  build: '#22d3ee',
+  // PERMINATAAN PEMILIK (2026-12-16): Scene = tema HIJAU; Build memakai warna
+  // Scene sebelumnya (amber) - "build jangan pakai warna itu, harusnya warna
+  // punya si scene, dan scene sendiri pakai tema hijau".
+  scene: '#22c55e',
+  build: '#f59e0b',
   player: '#a855f7',
 };
 
@@ -343,15 +346,28 @@ function SectionHeader({ label, icon, isOpen, onClick, accent, right }) {
       type="button"
       onClick={onClick}
       onPointerDown={(e) => e.stopPropagation()}
+      // PERMINTAAN PEMILIK (2026-12-16): batas induk tombol (Scene/Build/Player)
+      // harus KELIHATAN supaya jelas ia menampung cabang sampai mana dan jelas
+      // yang diklik adalah hide/show induk. Header kini berbentuk tombol
+      // berbingkai berwarna, bukan teks polos.
       style={{
         width: '100%',
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        padding: '6px 2px', marginBottom: 4,
-        background: 'transparent', border: 'none', cursor: 'pointer',
+        padding: '7px 9px',
+        background: isOpen
+          ? `linear-gradient(90deg, ${accent}2e 0%, ${accent}14 70%, transparent 100%)`
+          : 'rgba(15,23,42,0.55)',
+        // PERMINTAAN PEMILIK (2026-12-16): garis tebal di pinggir WAJIB TETAP ada
+        // saat disembunyikan maupun setelah ditampilkan lagi. Jadi border TIDAK
+        // bergantung pada isOpen - hanya latar yang berubah.
+        border: `2px solid ${accent}cc`,
+        borderLeft: `5px solid ${accent}`,
+        borderRadius: 8, cursor: 'pointer',
+        userSelect: 'none',
+        transition: 'background 0.15s ease, border-color 0.15s ease',
       }}
     >
       <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <span style={{ width: 3, height: 12, borderRadius: 2, background: accent, boxShadow: `0 0 6px ${accent}` }} />
         <span style={{ color: accent }}>{icon}</span>
         <span style={{
           fontSize: 9.5, fontWeight: 800, letterSpacing: 1.4,
@@ -361,7 +377,11 @@ function SectionHeader({ label, icon, isOpen, onClick, accent, right }) {
         </span>
         {right}
       </span>
-      <span style={{ color: accent, opacity: 0.8, display: 'flex' }}>
+      <span style={{ display: 'flex', alignItems: 'center', gap: 5, color: accent, opacity: 0.9 }}>
+        {/* label jelas: klik = sembunyikan / tampilkan cabang induk ini */}
+        <span style={{ fontSize: 9.5, letterSpacing: 0.8, fontWeight: 900, opacity: 1, textShadow: `0 0 6px ${accent}88` }}>
+          {isOpen ? 'SEMBUNYIKAN' : 'TAMPILKAN'}
+        </span>
         {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
       </span>
     </button>
@@ -391,6 +411,13 @@ export default function AdminPanel({
   const [pos, setPos] = useState({ x: null, y: null });
   const dragRef = useRef(null);
   const [dragging, setDragging] = useState(false);
+  // ── RESIZE (permintaan pemilik 2026-12-16): jendela panel bisa ditarik dari
+  //    sudutnya (kursor berubah, klik-tahan-geser = besar/kecil).
+  // Ukuran default (permintaan pemilik 2026-12-16): lebih pendek dan sedikit
+  // lebih lebar - 322x713 terasa kepanjangan & mepet batas layar.
+  const [size, setSize] = useState({ w: 360, h: 520 });
+  const resizeRef = useRef(null);
+  const [resizing, setResizing] = useState(false);
   // Drag untuk versi MINIMIZE (pill). Dipisah dari dragRef header supaya
   // keduanya tidak saling menimpa saat panel di-minimize / dibuka lagi.
   const pillRef = useRef(null);
@@ -400,12 +427,20 @@ export default function AdminPanel({
   const [openBuild, setOpenBuild] = useState(true);
   const [openPlayer, setOpenPlayer] = useState(true);
 
-  // Posisi awal: kanan atas
+  // Posisi awal (permintaan pemilik 2026-12-16): "imbang di tengah", lalu
+  // digeser. Riwayat angka: +100 -> +600 -> +400 -> +300 -> FINAL +500 dari
+  // tengah ("maksud saya +500 dari tengah"). Tetap DI CLAMP ke batas layar.
   useEffect(() => {
     if (!open || pos.x !== null) return;
     if (typeof window === 'undefined') return;
-    setPos({ x: Math.max(12, window.innerWidth - 336), y: 76 });
-  }, [open, pos.x]);
+    const margin = 16;
+    const w = size.w || 360;
+    const h = size.h || 520;
+    const x = Math.max(12, Math.min(window.innerWidth - w - 12,
+      Math.round((window.innerWidth - w) / 2) + 500));
+    const y = Math.max(12, Math.min(76, window.innerHeight - h - margin));
+    setPos({ x, y });
+  }, [open, pos.x, size.w, size.h]);
 
   // ── Drag header: pakai pointer capture → mulus, tidak "lepas" ──
   const onHeaderPointerDown = (e) => {
@@ -439,6 +474,61 @@ export default function AdminPanel({
     e.stopPropagation();
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch (_) {}
   };
+
+  // ── Resize dari sudut (kiri-atas/kanan-atas/kiri-bawah/kanan-bawah) ──
+  // aturan: sudut menulis dua sisi sekaligus. Sisi KANAN = lebar + dx;
+  // sisi KIRI = posisi x + dx DAN lebar - dx (jendela "tumbuh" ke kiri).
+  // Sisi BAWAH = tinggi + dy; sisi ATAS = posisi y + dy dan tinggi - dy.
+  // Batas minimum 260 x 200 supaya isi panel tetap berguna.
+  const mulaiResize = (e, sx, sy) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    const el = panelRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    resizeRef.current = { sx: e.clientX, sy: e.clientY, w: r.width, h: r.height, px: r.left, py: r.top, dx: sx, dy: sy };
+    setResizing(true);
+    e.preventDefault();
+    e.stopPropagation();
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch (_) {}
+  };
+  const gerakResize = (e) => {
+    const d = resizeRef.current;
+    if (!d) return;
+    e.stopPropagation();
+    const MIN_W = 260, MIN_H = 200;
+    const mx = e.clientX - d.sx, my = e.clientY - d.sy;
+    let w = d.w + mx * d.dx;
+    let h = d.h + my * d.dy;
+    let x = d.px, y = d.py;
+    if (d.dx < 0) {                       // sisi kiri bergerak
+      w = Math.max(MIN_W, d.w - mx);
+      x = d.px + (d.w - w);               // tepi kanan tetap di tempat
+    } else {
+      w = Math.max(MIN_W, d.w + mx);
+    }
+    if (d.dy < 0) {                       // sisi atas bergerak
+      h = Math.max(MIN_H, d.h - my);
+      y = d.py + (d.h - h);               // tepi bawah tetap
+    } else {
+      h = Math.max(MIN_H, d.h + my);
+    }
+    setPos({ x, y });
+    setSize({ w, h });
+  };
+  const selesaiResize = (e) => {
+    if (!resizeRef.current) return;
+    resizeRef.current = null;
+    setResizing(false);
+    e.stopPropagation();
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch (_) {}
+  };
+  // pegangan sudut: kursor berubah sesuai sudut (ala jendela desktop)
+  const pegangan = [
+    { kunci: 'kanan-bawah', cursor: 'nwse-resize', style: { right: 0, bottom: 0 }, dx: 1, dy: 1 },
+    { kunci: 'kiri-bawah', cursor: 'nesw-resize', style: { left: 0, bottom: 0 }, dx: -1, dy: 1 },
+    { kunci: 'kanan-atas', cursor: 'nesw-resize', style: { right: 0, top: 0 }, dx: 1, dy: -1 },
+    { kunci: 'kiri-atas', cursor: 'nwse-resize', style: { left: 0, top: 0 }, dx: -1, dy: -1 },
+  ];
 
   // Scrollbar kustom: <style> di-inject sekali ke <head>. Inline style TIDAK
   // bisa menyentuh ::-webkit-scrollbar, jadi scroll bawaan tampil putih polos.
@@ -566,7 +656,8 @@ export default function AdminPanel({
         left: pos.x === null ? undefined : pos.x,
         top: pos.y === null ? undefined : pos.y,
         right: pos.x === null ? 16 : undefined,
-        width: 322,
+        width: size.w,
+        height: size.h === null ? undefined : size.h,
         maxWidth: 'calc(100vw - 12px)',
         maxHeight: 'calc(100vh - 16px)',
         display: 'flex', flexDirection: 'column',
@@ -581,6 +672,23 @@ export default function AdminPanel({
         willChange: 'left, top',
       }}
     >
+      {/* ══ PEGANGAN RESIZE (4 sudut) - kursor berubah, seret = besar/kecil ══ */}
+      {pegangan.map((pg) => (
+        <div
+          key={pg.kunci}
+          onPointerDown={(e) => mulaiResize(e, pg.dx, pg.dy)}
+          onPointerMove={gerakResize}
+          onPointerUp={selesaiResize}
+          onPointerCancel={selesaiResize}
+          title="Seret untuk mengubah ukuran"
+          style={{
+            position: 'absolute', width: 18, height: 18, zIndex: 5,
+            cursor: pg.cursor,
+            touchAction: 'none',
+            ...pg.style,
+          }}
+        />
+      ))}
       {/* ══ HEADER (area drag) ══ */}
       <div
         onPointerDown={onHeaderPointerDown}
@@ -678,7 +786,7 @@ export default function AdminPanel({
           onClick={() => setOpenScene((v) => !v)}
           accent={ACCENT.scene}
           right={!babftActive ? (
-            <span style={{ fontSize: 8, color: '#f59e0b', letterSpacing: 0.3 }}>terkunci</span>
+            <Lock size={14} color="#f5b301" strokeWidth={2.6} style={{ filter: 'drop-shadow(0 0 4px rgba(245,179,1,0.55))' }} />
           ) : null}
         />
 
@@ -773,7 +881,7 @@ export default function AdminPanel({
           onClick={() => setOpenBuild((v) => !v)}
           accent={ACCENT.build}
           right={!babftActive ? (
-            <span style={{ fontSize: 8, color: '#f59e0b', letterSpacing: 0.3 }}>terkunci</span>
+            <Lock size={14} color="#f5b301" strokeWidth={2.6} style={{ filter: 'drop-shadow(0 0 4px rgba(245,179,1,0.55))' }} />
           ) : null}
         />
         {openBuild && (
@@ -841,7 +949,7 @@ export default function AdminPanel({
           onClick={() => setOpenPlayer((v) => !v)}
           accent={ACCENT.player}
           right={playerLocked ? (
-            <span style={{ fontSize: 8, color: '#f59e0b', letterSpacing: 0.3 }}>terkunci</span>
+            <Lock size={14} color="#f5b301" strokeWidth={2.6} style={{ filter: 'drop-shadow(0 0 4px rgba(245,179,1,0.55))' }} />
           ) : null}
         />
 
