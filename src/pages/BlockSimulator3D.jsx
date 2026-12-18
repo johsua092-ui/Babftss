@@ -75,6 +75,9 @@ import {
 import { NSI_GLUE_SLUG, GLUE_KLIK_RANGE_BLOCK, attachGlueParts, mulaiHilangGlue, stepGlue, paintGlue } from '../utils/nsiGlue.js';
 // NSI L3 #5: Soccer Ball - tendang E (HANYA mode avatar), lompat-pantul-gelinding-rem.
 import { NSI_SOCCER_SLUG, SOCCER_TENDANG_RANGE_BLOCK, SOCCER_PROMPT, attachSoccerBall, tendangBola, stepSoccerBall } from '../utils/nsiSoccerBall.js';
+// BOT (permintaan pemilik 2026-12-17): Dummy tanpa batas & tanpa build,
+// Smart maks 7 + pengaman, nama "Bot N" di atas kepala, skin default/username.
+import { summonBot, hapusBot, hapusSemuaBot, setModeBot, setSkinBot, daftarBot, pengamanSmart, inputBot, bolehBuild, arahJagaJarak, arahJagaJarakHisteresis, arahAcakBot, deteksiMacet, titikSnapBot, blokTemplate, validasiRencanaBuild, buatTugasBuild, tugasAktifBot, blokTugasBerikut, majukanTugas, batalkanTugasBot, ringkasTugasBot, bangunPeta, rencanakanLokasi, titikBerdiriBot, langkahMenujuTitik, BOT_BUILD_BATAS_DUNIA, BOT_MAKS_SMART, BOT_JARAK_MAKS_BLOK, BOT_TEMPLATES, BOT_BUILD_LAJU_MAKS, BOT_BUILD_INTERVAL } from '../utils/bots.js';
 import { ConvexGeometry } from 'three/examples/jsm/geometries/ConvexGeometry.js';
 // bab 287: Big Switch (NSI L3 #43) — bodi trapesium + tuas rel, indikator
 // MERAH (mati) / HIJAU (memberi daya), klik-toggle + animasi 420 ms.
@@ -2578,6 +2581,667 @@ _handles.forEach((p) => {
     return true;
   };
   const [adminPanelMinimized, setAdminPanelMinimized] = useState(false);
+  // ── BOT (permintaan pemilik 2026-12-17) ──
+  // daftar untuk UI (state React) + map mesh bot (dunia Three) untuk gerak.
+  const [botsUi, setBotsUi] = useState([]);
+  const botsRef = useRef(new Map());   // id -> { avatar, label, grup, lahir }
+  // Pratinjau lokasi spawn bot (permintaan pemilik 2026-12-17): penanda tipis
+  // di titik spawn. DEFAULT NYALA; user bisa mematikannya dari panel.
+  const [spawnPratinjau, setSpawnPratinjau] = useState(true);
+  const spawnPratinjauRef = useRef(true);
+  const penandaSpawnRef = useRef([]);
+  // Panel DEBUG bot (Tahap: review Claude): keadaan per bot yang bisa dilihat.
+  const [debugBotNyala, setDebugBotNyala] = useState(false);
+  const [debugBotData, setDebugBotData] = useState([]);
+  const waktuDebugTerakhirRef = useRef(0);
+  // token per bot untuk membatalkan pemuatan skin yang sudah basi (race)
+  const tokenSkinRef = useRef(new Map());
+
+  // Buat avatar bot (R6) + label nama di atas kepala (selalu menghadap kamera).
+  // Lokasi spawn bot (permintaan pemilik 2026-12-17): titik DUA BLOK DI DEPAN
+  // user (mode avatar = arah avatar, mode kamera = arah kamera). Penanda di
+  // POV: PANAH ke depan + LINGKARAN radius. Di sanalah bot MENDARAT saat
+  // di-summon - kamera/user TIDAK pernah dipindah.
+  const titikSpawnBot = () => {
+    const st = threeRef.current || {};
+    const posUser = (st.avatarMode && st.avatar)
+      ? st.avatar.position.clone()
+      : (st.camera ? st.camera.position.clone() : new THREE.Vector3(0, 2, 4));
+    const arah = new THREE.Vector3();
+    if (st.avatarMode && st.avatar) {
+      arah.set(Math.sin(st.avatar.rotation.y), 0, Math.cos(st.avatar.rotation.y));
+    } else if (st.camera) {
+      st.camera.getWorldDirection(arah);
+    }
+    arah.y = 0;
+    if (arah.lengthSq() < 1e-6) arah.set(0, 0, -1);
+    arah.normalize();
+    const jarak = 3;                              // di depan user
+    const titik = posUser.add(arah.clone().multiplyScalar(jarak));
+    // permukaan pendaratan: map BABFT atau puncak blok di bawah titik itu
+    let gy = st.babftMap ? 207.0 : 0.0;
+    try {
+      const daftarBlok = st.blocks || [];
+      for (let i = 0; i < daftarBlok.length; i++) {
+        const bb = new THREE.Box3().setFromObject(daftarBlok[i]);
+        if (titik.x >= bb.min.x - 0.5 && titik.x <= bb.max.x + 0.5 && titik.z >= bb.min.z - 0.5 && titik.z <= bb.max.z + 0.5
+            && bb.max.y <= posUser.y + 0.5 && bb.max.y > gy) gy = bb.max.y;
+      }
+    } catch (e) {}
+    return { x: titik.x, y: gy, z: titik.z, arah };
+  };
+
+  // Penanda POV (dibuat sekali): lingkaran radius + panah ke depan.
+  const pastikanPenandaSpawn = () => {
+    if (penandaSpawnRef.current.length) return penandaSpawnRef.current[0];
+    if (!threeRef.current || !threeRef.current.scene) return null;
+    try {
+      const grup = new THREE.Group();
+      const lingkaran = new THREE.Mesh(
+        new THREE.RingGeometry(0.72, 0.8, 40),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false }),
+      );
+      lingkaran.rotation.x = -Math.PI / 2;
+      grup.add(lingkaran);
+      // panah ke depan (segitiga rata di atas tanah)
+      const sh = new THREE.Shape();
+      // panah ke DEPAN (ujung runcing menghadap arah hadap, ekor di belakang) -
+      // pemilik: "design segitiganya kebalik, bukan ke arah avatar tapi
+      // kearah depan (nunjuknya)". Setelah rotate -90 pada X, sumbu +Y shape
+      // menjadi +Z lokal grup -> ujung runcing harus di +Y.
+      sh.moveTo(0, 0.6); sh.lineTo(-0.32, -0.12); sh.lineTo(0.32, -0.12); sh.lineTo(0, 0.6);
+      const panah = new THREE.Mesh(
+        new THREE.ShapeGeometry(sh),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.75, side: THREE.DoubleSide, depthWrite: false }),
+      );
+      // Rotasi +90 derajat pada X (bukan -90): ujung bentuk di +Y diputar ke
+      // +Z LOKAL = arah DEPAN grup (pemilik: "puter 90 derajat hadap depan").
+      // Dengan -90 ujung menunjuk -Z = ke BELAKANG (terukur, salah).
+      panah.rotation.x = Math.PI / 2;
+      grup.add(panah);
+      grup.visible = spawnPratinjauRef.current;
+      threeRef.current.scene.add(grup);
+      penandaSpawnRef.current.push(grup);
+      return grup;
+    } catch (e) { return null; }
+  };
+
+  const buatBotDunia = (bot) => {
+    if (!threeRef.current || !threeRef.current.scene) return null;
+    const scene = threeRef.current.scene;
+    const av = createHumanoidAvatar(THREE, 0xffffff, null);
+    // MENDARAT tepat di lokasi penanda POV (panah + lingkaran).
+    const titik = titikSpawnBot();
+    const gx = titik.x, gy = titik.y, gz = titik.z;
+    av.position.set(gx, gy, gz);
+    av.userData.walkSpeed = 8;
+    // Kamera TIDAK boleh ikut bot: kamera tetap absolut di avatar user.
+    av.userData.tanpaKamera = true;
+    // label nama di atas kepala (canvas -> sprite)
+    const cv = document.createElement('canvas');
+    cv.width = 256; cv.height = 64;
+    const cx = cv.getContext('2d');
+    cx.fillStyle = 'rgba(10,15,25,0.72)';
+    cx.beginPath();
+    if (cx.roundRect) cx.roundRect(4, 10, 248, 44, 12); else cx.rect(4, 10, 248, 44);
+    cx.fill();
+    cx.fillStyle = bot.jenis === 'smart' ? '#d8b4fe' : '#86efac';
+    cx.font = 'bold 30px Inter, Arial, sans-serif';
+    cx.textAlign = 'center'; cx.textBaseline = 'middle';
+    cx.fillText(bot.nama, 128, 33);
+    const tex = new THREE.CanvasTexture(cv);
+    const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+    label.scale.set(3.2, 0.8, 1);
+    label.position.set(0, 4.15, 0);
+    label.renderOrder = 999;
+    av.add(label);
+    scene.add(av);
+    botsRef.current.set(bot.id, { avatar: av, label, lahir: performance.now() / 1000 });
+    return av;
+  };
+
+  // Gerak tiap bot sesuai mode-nya (dipakai di loop utama).
+  // `controls` WAJIB dikirim sebagai parameter: ia variabel LOKAL di loop
+  // animasi, bukan global. Dulu stepBots merujuknya langsung -> ReferenceError
+  // "controls is not defined" yang ditelan catch kosong -> mode gerak bot
+  // TIDAK PERNAH bergerak (terukur lewat __botTest di app).
+  // ── PENGEEKSEKUSI TUGAS BUILD (satu blok per interval) ──
+  // Dipanggil per bot per frame. Mengembalikan true bila tugas mengambil alih
+  // gerak bot (bot berdiam menghadap blok). Validasi dilakukan saat antre;
+  // sel TEMPAT dipasang dicek ulang tepat sebelum pasang.
+  const animMunculRef = useRef([]);
+  const reservasiRef = useRef(new Map());   // idTugas -> rect situs (dilepas saat selesai/batal)
+  // Siapkan SITUS saat tugas aktif: peta area terpakai (dari blok NYATA +
+  // reservasi tugas lain), jarak aman otomatis, lalu cari tempat kosong.
+  // TIDAK menolak - bila penuh, tugas menunggu dan dicoba lagi.
+  const siapkanSitus = (b, w, t) => {
+    const st = threeRef.current || {};
+    const av = st.avatar;
+    const posPlayer = (st.avatarMode && av) ? av.getWorldPosition(new THREE.Vector3()) : (st.camera ? st.camera.position : null);
+    const posMakhluk = [];
+    if (av) { const p = av.getWorldPosition(new THREE.Vector3()); posMakhluk.push({ x: p.x, z: p.z }); }
+    for (const [id, x] of botsRef.current) if (id !== b.id && x && x.avatar) posMakhluk.push({ x: x.avatar.position.x, z: x.avatar.position.z });
+    const kotak = [];
+    for (const blk of (st.blocks || [])) {
+      if (!blk || !blk.parent) continue;
+      const bb = new THREE.Box3().setFromObject(blk);
+      kotak.push({ minX: bb.min.x, maxX: bb.max.x, minZ: bb.min.z, maxZ: bb.max.z, maxY: bb.max.y });
+    }
+    const reservasi = [];
+    for (const [id, r] of reservasiRef.current) if (id !== t.id) reservasi.push(r);
+    const peta = bangunPeta(kotak, reservasi);
+    const dasar = w.avatar.position;
+    const r = rencanakanLokasi(t.param.blok, {
+      posPlayer, posMakhluk, peta, batasDunia: BOT_BUILD_BATAS_DUNIA, anchor: { x: dasar.x, z: dasar.z },
+    });
+    if (!r.ok) {
+      if (t.status !== 'menunggu_tempat') {
+        t.status = 'menunggu_tempat';
+        try { toast.info(b.nama + ': menunggu tempat kosong...'); } catch (e) {}
+      }
+      return false;
+    }
+    t.param.blokFinal = r.blok;
+    t.param.situs = r.situs;
+    t.titikBerdiri = titikBerdiriBot(r.situs, posPlayer, peta);
+    reservasiRef.current.set(t.id, r.situs);
+    if (r.direlokasi) {
+      try { toast.info(b.nama + (r.tumpuk ? ' membangun di atas bangunan lain' : ' memilih tempat kosong terdekat')); } catch (e) {}
+    }
+    return true;
+  };
+
+  const jalankanTugasBot = (b, w, dt) => {
+    const tugas = tugasAktifBot(b.id);
+    if (!tugas) return false;
+    // lokasi final belum ada -> siapkan (atau coba lagi tiap 2 dtk, tanpa gagal)
+    if (!tugas.param.blokFinal) {
+      tugas.tunggu = (tugas.tunggu || 0) - dt;
+      if (tugas.tunggu > 0) return true;
+      if (!siapkanSitus(b, w, tugas)) { tugas.tunggu = 2; return true; }
+    }
+    // ── FASE MENUJU TITIK BERDIRI (permintaan pemilik 2026-12-18) ──
+    // Bot BERJALAN dulu ke titik berdiri sebelum memasang blok.
+    if (!tugas.sudahDiTitik && tugas.titikBerdiri) {
+      const pos = w.avatar.position;
+      const lamaMacet = tugas.macetSejak ? (performance.now() / 1000 - tugas.macetSejak) : 0;
+      const l = langkahMenujuTitik({ x: pos.x, z: pos.z }, tugas.titikBerdiri, { lamaMacet, jarakSebelum: tugas.jarakTerakhir });
+      tugas.jarakTerakhir = l.jarak;   // untuk mendeteksi "sudah melewati titik"
+      if (l.sampai) {
+        tugas.sudahDiTitik = true;
+      } else if (l.snap) {
+        // mustahil berjalan kaki (terlalu jauh / macet) -> pindahkan
+        pos.x = tugas.titikBerdiri.x; pos.z = tugas.titikBerdiri.z;
+        tugas.sudahDiTitik = true;
+        tugas.macetSejak = null;
+        try { toast.info(b.nama + ' dipindahkan ke lokasi build (' + l.alasan + ')'); } catch (e) {}
+      } else {
+        // masih berjalan: pakai arah dari sistem, bukan arah kamera
+        if (!tugas.macetSejak && tugas.posAwalMacet
+            && Math.hypot(pos.x - tugas.posAwalMacet.x, pos.z - tugas.posAwalMacet.z) > 0.5) {
+          tugas.posAwalMacet = { x: pos.x, z: pos.z };
+        } else if (!tugas.macetSejak) {
+          if (!tugas.posAwalMacet) tugas.posAwalMacet = { x: pos.x, z: pos.z };
+          else tugas.macetSejak = performance.now() / 1000;
+        }
+        w.avatar.userData.arahPaksa = l.arah;
+        return true;
+      }
+    }
+    const blokKini = blokTugasBerikut(tugas);
+    if (!blokKini) { majukanTugas(tugas, false); return false; }
+    // Fase MEMBANGUN: hapus arah gerak sisa fase menuju (dulu tersisa sehingga
+    // bot terus berjalan setelah sampai - terukur 0.94 blok per 5 langkah).
+    w.avatar.userData.arahPaksa = { x: 0, z: 0 };
+    // hadapkan bot ke blok yang sedang dibangun
+    const dx = blokKini.x - w.avatar.position.x, dz = blokKini.z - w.avatar.position.z;
+    w.avatar.rotation.y = Math.atan2(dx, dz);
+    tugas.kemajuan.sisaWaktu -= dt;
+    if (tugas.kemajuan.sisaWaktu > 0) {
+      // ayun tangan kanan selama menunggu
+      const lengan = w.avatar.userData.rightArm;
+      if (lengan) lengan.rotation.x = -0.9 + Math.sin(performance.now() / 60) * 0.45;
+      return true;
+    }
+    tugas.kemajuan.sisaWaktu = BOT_BUILD_INTERVAL;
+    let ok = false;
+    try {
+      const audit = threeRef.current && threeRef.current.__audit;
+      if (!audit || !audit.addBlock) throw new Error('jalur penempatan tidak tersedia');
+      // cek ulang tepat sebelum pasang (makhluk bisa melangkah ke situ)
+      const av = threeRef.current.avatar;
+      const pAv = av ? av.getWorldPosition(new THREE.Vector3()) : null;
+      const terisi = pAv && Math.abs(blokKini.x - pAv.x) <= 0.75 && Math.abs(blokKini.z - pAv.z) <= 0.75;
+      const adaBot = [...botsRef.current.values()].some((q) => q && q.avatar !== w.avatar && Math.abs(blokKini.x - q.avatar.position.x) <= 0.75 && Math.abs(blokKini.z - q.avatar.position.z) <= 0.75);
+      if (!terisi && !adaBot) {
+        const blok = audit.addBlock(blokKini.slug, blokKini.x, blokKini.y, blokKini.z);
+        if (blok) {
+          try { blok.userData.dibangunOleh = b.id; } catch (e) {}
+          try { ensureBody(blok); } catch (e) { try { console.error('[bot] ensureBody', e); } catch (_) {} }
+          // animasi pop: skala 0.3 -> 1 (mesh saja; body fisika sudah skala penuh)
+          try { blok.scale.setScalar(0.3); animMunculRef.current.push({ blok, t: 0 }); } catch (e) {}
+          ok = true;
+          w.ayunTangan = 0.25;
+        }
+      }
+    } catch (e) {
+      try { console.error('[bot] tugas', e); } catch (_) {}
+    }
+    const status = majukanTugas(tugas, ok);
+    if (status === 'selesai' || status === 'gagal') {
+      // LEPAS RESERVASI (wajib): tanpa ini area terkunci selamanya.
+      reservasiRef.current.delete(tugas.id);
+      try { toast[status === 'selesai' ? 'success' : 'warning'](b.nama + ': ' + tugas.label + ' ' + status + ' (' + tugas.kemajuan.sukses + ' blok)'); } catch (e) {}
+    }
+    return true;
+  };
+  // animasi pop blok yang baru dipasang
+  const stepAnimMuncul = (dt) => {
+    const daftar = animMunculRef.current;
+    for (let i = daftar.length - 1; i >= 0; i--) {
+      const a = daftar[i];
+      if (!a.blok.parent) { daftar.splice(i, 1); continue; }
+      a.t += dt / 0.22;
+      const k = Math.min(1, a.t);
+      const s = 0.3 + 0.7 * (1 - Math.pow(1 - k, 3)) * (1 + 0.12 * Math.sin(k * Math.PI));
+      a.blok.scale.setScalar(s);
+      if (k >= 1) { a.blok.scale.setScalar(1); daftar.splice(i, 1); }
+    }
+  };
+
+  const stepBots = (_dt, camera, groundY, controls) => {
+    // Penanda spawn (lingkaran + panah) HANYA di MODE AVATAR - permintaan
+    // pemilik 2026-12-17: di mode kamera tidak perlu visual itu.
+    try {
+      const tanda = pastikanPenandaSpawn();
+      if (tanda) {
+        const modeAvatarSekarang = !!(threeRef.current && threeRef.current.avatarMode);
+        tanda.visible = spawnPratinjauRef.current && modeAvatarSekarang;
+        if (tanda.visible) {
+          const titik = titikSpawnBot();
+          tanda.position.set(titik.x, titik.y + 0.03, titik.z);
+          tanda.rotation.y = Math.atan2(titik.arah.x, titik.arah.z);
+        }
+      }
+    } catch (e) {}
+    if (!botsRef.current.size) return;
+    const daftar = daftarBot();
+    const ids = new Set(daftar.map((b) => b.id));
+    // buang mesh bot yang sudah dihapus dari daftar
+    for (const [id, w] of [...botsRef.current]) {
+      if (!ids.has(id)) {
+        if (w.avatar && w.avatar.parent) w.avatar.parent.remove(w.avatar);
+        botsRef.current.delete(id);
+      }
+    }
+    // ── REKONSILIASI MESH ↔ DATA, DUA ARAH (review Claude) ──
+    // Pengaman dijalankan SETIAP FRAME (bukan hanya saat summon ditolak), dan
+    // ID yang dibuang ikut dibersihkan mesh-nya - dulu hanya data yang dihapus
+    // sehingga tersisa bot hantu yang terlihat tapi tidak pernah di-update.
+    const dibuang = pengamanSmart();
+    if (dibuang.length) {
+      try { console.warn('[bot] pengaman menghapus', dibuang); } catch (e) {}
+      for (const id of dibuang) {
+        const w = botsRef.current.get(id);
+        if (w && w.avatar && w.avatar.parent) w.avatar.parent.remove(w.avatar);
+        botsRef.current.delete(id);
+      }
+      setBotsUi(daftarBot());
+    }
+    const waktu = performance.now() / 1000;
+    // Posisi PLAYER = acuan jaga jarak (mode avatar = avatar, mode kamera = kamera).
+    const st = threeRef.current || {};
+    const av = st.avatar;
+    // ⚠️ getWorldPosition: saat DUDUK avatar menjadi anak kursi, jadi
+    // av.position adalah koordinat LOKAL kursi - dulu semua bot lari ke (0,0).
+    let posPlayer = null;
+    if (st.avatarMode && av) posPlayer = av.getWorldPosition(new THREE.Vector3());
+    else if (st.camera) posPlayer = st.camera.position;
+    for (const b of daftar) {
+      const w = botsRef.current.get(b.id);
+      if (!w || !w.avatar) continue;
+      const inp = inputBot(b, waktu - w.lahir);
+      // ── TUGAS BUILD MENGAMBIL ALIH (satu blok per interval) ──
+      // Selama tugas aktif, pengawas jarak ditangguhkan (titik build sudah
+      // dibatasi 30 blok saat validasi antre).
+      const sedangTugas = jalankanTugasBot(b, w, _dt);
+      w.aksiJarak = sedangTugas ? 'tugas' : w.aksiJarak;
+      if (sedangTugas) {
+        // Fase MENUJU: jalankanTugasBot sudah men-set arahPaksa -> bot harus
+        // BERJALAN (w: true). Fase MEMBANGUN: berdiri diam menghadap blok.
+        // BUG lama: arah selalu ditimpa (0,0) + w:false sehingga bot tidak
+        // pernah bergerak ke titik berdiri (terukur: posisi tetap 15.6,15.6).
+        const sedangMenuju = !!(w.avatar.userData.arahPaksa
+          && (w.avatar.userData.arahPaksa.x || w.avatar.userData.arahPaksa.z));
+        if (!sedangMenuju) w.avatar.userData.arahPaksa = { x: 0, z: 0 };
+        try {
+          updateAvatarPhysics(w.avatar, { w: sedangMenuju, a: false, s: false, d: false, q: false, e: false, shift: sedangMenuju, space: false, i: false, o: false }, _dt, groundY, camera, controls, 0, threeRef.current.babftMap, threeRef.current.blocks, null);
+        } catch (e) {
+          w.galat = (w.galat || 0) + 1;
+          if (w.galat === 1) { try { console.error('[bot]', b.nama, e); } catch (_) {} }
+        }
+        if (w.ayunTangan > 0 && w.avatar.userData.rightArm) {
+          w.ayunTangan -= _dt;
+          w.avatar.userData.rightArm.rotation.x = -1.3 + Math.sin((0.25 - w.ayunTangan) * 25) * 0.6;
+        }
+        if (w.label) w.label.position.set(0, 4.15, 0);
+        continue;
+      }
+      // ── SISTEM PENGAWAS JARAK (perintah atasan, 2026-12-17) ──
+      // maks 30 blok dari player; terlalu jauh dipaksa mendekat, terlalu dekat
+      // dipaksa menjauh, sisanya jalur acak milik bot.
+      // ⚠️ BUG (laporan pemilik 2026-12-17: "pathnya lurus doang? yang acak lah!"):
+      // dulu saat 'bebas' arahPaksa dibiarkan null -> bot mengikuti arah KAMERA
+      // (lurus) dan arahAcakBot TIDAK pernah dipakai. Sekarang saat bebas bot
+      // berjalan dengan arah ACAK yang berubah-ubah seiring waktu.
+      let arahPaksa = null;
+      let jarakKePlayer = null;
+      let aksiJarak = 'bebas';
+      if (posPlayer) {
+        // HISTERESIS: pakai aksi frame sebelumnya supaya tidak bergetar di batas 30/3.
+        const kj = arahJagaJarakHisteresis({ x: w.avatar.position.x, z: w.avatar.position.z }, { x: posPlayer.x, z: posPlayer.z }, w.aksiJarak || null);
+        jarakKePlayer = +kj.jarak.toFixed(2);
+        aksiJarak = kj.aksi;
+        if (kj.aksi === 'mendekat' || kj.aksi === 'menjauh') arahPaksa = kj.arah;
+        else {
+          // jalur acak saat bebas - HANYA bila mode bot mengizinkan bergerak
+          // (mode "diam" = tidak jalan) dan arah acak tidak sedang jeda.
+          const acak = arahAcakBot(b.id, waktu);
+          arahPaksa = inp.w ? acak : { x: 0, z: 0 };
+        }
+        // SNAP: player terbang/teleport jauh (jarak > 2x maks) -> jangan jalan kaki.
+        if (kj.jarak > 2 * BOT_JARAK_MAKS_BLOK) {
+          const tujuan = titikSnapBot(posPlayer, (w.lahir || 0) + waktu);
+          w.avatar.position.x = tujuan.x; w.avatar.position.z = tujuan.z;
+          w.snap = (w.snap || 0) + 1;
+        }
+      }
+      w.avatar.userData.arahPaksa = arahPaksa;
+      w.aksiJarak = aksiJarak;
+      // DETEKSI MACET: dipaksa bergerak tetapi tidak berpindah ~1 detik -> snap.
+      if (aksiJarak === 'mendekat' || aksiJarak === 'menjauh') {
+        const posSekarang = { x: w.avatar.position.x, z: w.avatar.position.z };
+        if (w.cekMacet && deteksiMacet(posSekarang, w.cekMacet.pos, waktu - w.cekMacet.t)) {
+          const tujuan = titikSnapBot(posPlayer, (w.lahir || 0) + waktu * 1.3);
+          w.avatar.position.x = tujuan.x; w.avatar.position.z = tujuan.z;
+          w.macetSnap = (w.macetSnap || 0) + 1;
+          w.cekMacet = { pos: tujuan, t: waktu };
+        } else if (!w.cekMacet) {
+          w.cekMacet = { pos: posSekarang, t: waktu };
+        } else if (waktu - w.cekMacet.t > 1) {
+          w.cekMacet = { pos: posSekarang, t: waktu };
+        }
+      } else {
+        w.cekMacet = null;
+      }
+      // Bot yang sedang dipaksa bergerak walau mode-nya "diam": sistem ikut
+      // campur dalam pergerakan (aturan atasan) - karena itu di luar jangkauan.
+      const dipaksa = aksiJarak === 'mendekat' || aksiJarak === 'menjauh';
+      const gerak = dipaksa || (inp.w && !!(arahPaksa && (arahPaksa.x || arahPaksa.z)));
+      // OBJEK BARU tiap bot tiap frame: kunci lama yang dipakai ulang membuat
+      // input tertahan (terukur: bot "diam" bergeser 8.79 blok).
+      const kunciBot = { w: gerak, a: false, s: false, d: false, q: false, e: false, shift: !!inp.shift, space: !!inp.space, i: false, o: false };
+      try {
+        updateAvatarPhysics(w.avatar, kunciBot, _dt, groundY, camera, controls, 0, threeRef.current.babftMap, threeRef.current.blocks, null);
+      } catch (e) {
+        // JANGAN senyap (review Claude): bot rusak akan diam tanpa jejak.
+        w.galat = (w.galat || 0) + 1;
+        if (w.galat === 1) { try { console.error('[bot]', b.nama, e); } catch (_) {} }
+      }
+      w.jarakKePlayer = jarakKePlayer;
+      // label selalu menghadap kamera (Sprite otomatis billboard) - cukup jaga posisi
+      if (w.label) w.label.position.set(0, 4.15, 0);
+    }
+    // animasi pop blok build (sekali per frame)
+    stepAnimMuncul(_dt);
+    // PANEL DEBUG: kumpulkan keadaan per bot (dibatasi 4x/detik agar tidak berat).
+    if (debugBotNyala && (!waktuDebugTerakhirRef.current || waktu - waktuDebugTerakhirRef.current > 0.25)) {
+      waktuDebugTerakhirRef.current = waktu;
+      const rows = daftar.map((b) => {
+        const w = botsRef.current.get(b.id);
+        return {
+          id: b.id, nama: b.nama, jenis: b.jenis, mode: b.mode,
+          aksiJarak: (w && w.aksiJarak) || '-',
+          jarak: w && w.jarakKePlayer != null ? w.jarakKePlayer : '-',
+          galat: (w && w.galat) || 0,
+          snap: ((w && w.snap) || 0) + ((w && w.macetSnap) || 0),
+          // mesh tanpa data / data tanpa mesh (kesehatan)
+          meshYatim: !w,
+        };
+      });
+      setDebugBotData(rows);
+    }
+  };
+
+  // ── aksi dari Admin Panel ──
+  const botSummon = (jenis) => {
+    // JANGAN memaksa mode 'diam' di sini - itu menimpa bawaan modul ('jalan')
+    // dan membuat bot diam seperti patung (terukur: tombol mode "diam" aktif).
+    const r = summonBot(jenis, {});
+    if (!r.ok) { try { toast.warning(r.alasan || 'Tidak bisa summon bot'); } catch (e) {} }
+    else buatBotDunia(r.bot);
+    setBotsUi(daftarBot());
+  };
+  const botHapus = (id) => {
+    batalkanTugasBot(id);          // tugas yang sedang berjalan ikut dibatalkan
+    hapusBot(id);
+    const w = botsRef.current.get(id);
+    if (w && w.avatar && w.avatar.parent) w.avatar.parent.remove(w.avatar);
+    botsRef.current.delete(id);
+    setBotsUi(daftarBot());
+  };
+  const botBatalTugas = (id) => {
+    batalkanTugasBot(id);
+    // lepas semua reservasi milik bot ini
+    for (const [tid, r] of reservasiRef.current) if (String(tid).indexOf(id) === 0) reservasiRef.current.delete(tid);
+    setBotsUi(daftarBot());
+  };
+  const botSemua = () => {
+    for (const b of daftarBot()) batalkanTugasBot(b.id);   // semua tugas dibatalkan
+    reservasiRef.current.clear();                        // lepas semua reservasi
+    hapusSemuaBot();
+    for (const [, w] of botsRef.current) { if (w.avatar && w.avatar.parent) w.avatar.parent.remove(w.avatar); }
+    botsRef.current.clear();
+    for (const p of penandaSpawnRef.current) { if (p && p.parent) p.parent.remove(p); }
+    penandaSpawnRef.current = [];
+    setBotsUi(daftarBot());
+  };
+  // Toggle pratinjau spawn: penanda yang sudah ada ikut disembunyikan/ditampilkan.
+  const botSpawnPratinjau = (nyala) => {
+    setSpawnPratinjau(nyala);
+    spawnPratinjauRef.current = nyala;
+    for (const p of penandaSpawnRef.current) { if (p) p.visible = nyala; }
+  };
+  const botMode = (id, mode) => { setModeBot(id, mode); setBotsUi(daftarBot()); };
+  const botSkin = (id, skin) => { setSkinBot(id, skin); setBotsUi(daftarBot()); };
+
+  // 4 TEMPLATE build cepat - KHUSUS Smart Bot (Dummy ditolak oleh bolehBuild).
+  const botTemplate = (id, key) => {
+    const bot = daftarBot().find((b) => b.id === id);
+    if (!bot) return { ok: false };
+    const w = botsRef.current.get(id);
+    const dasar = (w && w.avatar) ? w.avatar.position : ((threeRef.current && threeRef.current.avatar && threeRef.current.avatar.position) || new THREE.Vector3());
+    const bx = Math.round(dasar.x + 3), by = Math.round(dasar.y + 1), bz = Math.round(dasar.z);
+    const daftarT = blokTemplate(key, bx, by, bz);
+    if (!daftarT) return { ok: false, alasan: 'template tidak dikenal' };
+    // satu jalur: validasi (termasuk jarak 30 blok dari player) ada di pasangBlokOlehBot
+    return pasangBlokOlehBot(bot, daftarT);
+  };
+  // ALAT UJI (dipakai verifikasi CDP; tidak mengubah perilaku):
+  // menjalankan langkah bot beberapa kali dan MELAPORKAN error yang dulu
+  // ditelan `catch (e) {}` di stepBots, plus posisi sebelum/sesudah.
+  if (typeof window !== 'undefined') {
+    // daftar dari CLOSURE APP (import dinamis dari CDP bisa instance modul lain)
+    window.__botDaftar = () => daftarBot().map((b) => ({ id: b.id, nama: b.nama, jenis: b.jenis, mode: b.mode }));
+    window.__botSetMode = (id, md) => { setModeBot(id, md); setBotsUi(daftarBot()); };
+    // antrean tugas dari CLOSURE APP (sama dengan yang dipakai pengeksekusi)
+    window.__botAntrean = () => daftarBot().map((b) => ({ id: b.id, ...ringkasTugasBot(b.id) }));
+    // Jalankan SISTEM ASLI (stepBots) beberapa langkah - termasuk pengawas jarak.
+    window.__botLangkah = (langkah = 60) => {
+      for (let i = 0; i < langkah; i++) {
+        try { stepBots(1 / 60, threeRef.current.camera, threeRef.current.babftMap ? 207.0 : 0.0, threeRef.current.controls); } catch (e) { return 'error: ' + e.message; }
+      }
+      return 'ok';
+    };
+    window.__botTest = (id, langkah = 120) => {
+      const w = botsRef.current.get(id);
+      const b = daftarBot().find((x) => x.id === id);
+      if (!w || !w.avatar || !b) return { error: 'bot tidak ditemukan' };
+      const camera = threeRef.current.camera;
+      const controlsUji = threeRef.current.controls || controls;
+      const groundY = threeRef.current.babftMap ? 207.0 : 0.0;
+      const awal = w.avatar.position.clone();
+      const kunciBot = { w: false, a: false, s: false, d: false, q: false, e: false, shift: false, space: false, i: false, o: false };
+      let err = null;
+      const waktu = performance.now() / 1000;
+      for (let f = 0; f < langkah; f++) {
+        const inp = inputBot(b, waktu - w.lahir + f / 60);
+        kunciBot.w = !!inp.w; kunciBot.shift = !!inp.shift; kunciBot.space = !!inp.space;
+        try {
+          updateAvatarPhysics(w.avatar, kunciBot, 1 / 60, groundY, camera, controlsUji, 0, threeRef.current.babftMap, threeRef.current.blocks, null);
+        } catch (e) { err = String(e && e.message || e); break; }
+      }
+      return { mode: b.mode, error: err, geser: +w.avatar.position.distanceTo(awal).toFixed(3),
+        posisi: [+w.avatar.position.x.toFixed(2), +w.avatar.position.y.toFixed(2), +w.avatar.position.z.toFixed(2)] };
+    };
+  }
+
+  // ── SMART BOT MENGEKSEKUSI PERINTAH BUILD (permintaan pemilik 2026-12-17) ──
+  // Dummy TIDAK PERNAH bisa build (dikunci `bolehBuild`, bukan hanya di UI).
+  // Perintah sederhana: "build <slug> [di x y z]" atau "place <slug>".
+  // Memakai jalur programatik app yang sudah ada (__audit.addBlock), lalu body
+  // fisika disiapkan supaya blok baru ikut aturan dunia seperti blok biasa.
+  const botPerintahBuild = async (id, perintah) => {
+    const bot = daftarBot().find((b) => b.id === id);
+    if (!bot || !bolehBuild(bot)) {
+      try { toast.warning('Dummy Bot TIDAK BISA build - hanya Smart Bot'); } catch (e) {}
+      return { ok: false, alasan: 'bot ini tidak boleh build' };
+    }
+    const teks = String(perintah || '').trim();
+    const m = /^(?:build|place|buat)\s+([a-z0-9_]+)(?:\s+(?:di|at|pada)?\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?))?$/i.exec(teks);
+    if (!m) return { ok: false, alasan: 'perintah tidak dipahami (contoh: build wedge di 0 3 0)' };
+    const slug = m[1].toLowerCase();
+    const w = botsRef.current.get(id);
+    const dasar = (w && w.avatar) ? w.avatar.position : ((threeRef.current && threeRef.current.avatar && threeRef.current.avatar.position) || new THREE.Vector3());
+    const x = m[2] !== undefined ? parseFloat(m[2]) : dasar.x + 3;
+    const y = m[3] !== undefined ? parseFloat(m[3]) : dasar.y + 1;
+    const z = m[4] !== undefined ? parseFloat(m[4]) : dasar.z;
+    return pasangBlokOlehBot(bot, [{ slug, x, y, z }]);
+  };
+
+  // ══ SATU-SATUNYA JALUR BUILD BOT (Tahap 1 review Claude + keputusan pemilik
+  //    "build hanya dalam range 30 blok dari player, dilarang lebih jauh") ══
+  // Semua pemeriksaan ada di sini: Smart Bot, validasi (grid, batas dunia,
+  // jarak 30 blok, sel makhluk, anggaran) sebagai TRANSAKSI, laju maksimal,
+  // dan penandaan dibangunOleh. Perintah teks & 4 template hanya memanggil ini.
+  const pasangBlokOlehBot = (bot, daftar) => {
+    if (!bot || !bolehBuild(bot)) {
+      try { toast.warning('Dummy Bot TIDAK BISA build - hanya Smart Bot'); } catch (e) {}
+      return { ok: false, alasan: 'bukan Smart Bot' };
+    }
+    // KEPUTUSAN PEMILIK (2026-12-18): TIDAK ADA penolakan karena lokasi.
+    // Validasi di sini hanya bentuk (slug/angka/anggaran); lokasi aman dan area
+    // kosong ditentukan saat Task aktif (siapkanSitus).
+    const rencana = validasiRencanaBuild(daftar, { batasDunia: 1e9 });
+    if (!rencana.ok) {
+      try { toast.warning('Perintah tidak valid: ' + rencana.alasan); } catch (e) {}
+      return { ok: false, alasan: rencana.alasan };
+    }
+    // CATATAN (konsultasi Claude): pembatas laju TIDAK dihitung saat antre -
+    // blok dipasang 0.3 dtk sekali (3.3 blok/dtk) sehingga batas 10/dtk selalu
+    // aman, dan menghitung di sini justru MEMBLOKIR template 14 blok
+    // (terukur: toast "Build terlalu cepat"). Laju dihitung di pengeksekusi.
+    const audit = (threeRef.current || {}).__audit;
+    if (!audit || !audit.addBlock) {
+      try { toast.warning('Jalur penempatan tidak tersedia'); } catch (e) {}
+      return { ok: false, alasan: 'jalur penempatan tidak tersedia' };
+    }
+    // BERTAHAP (konsultasi Claude, 2026-12-17): JANGAN pasang semua sekaligus.
+    // Buat Task; pengeksekusi per frame (jalankanTugasBot) yang memasang SATU
+    // blok per interval dengan animasi pop + ayun tangan bot.
+    const tugas = buatTugasBuild(bot.id, rencana.blok, 'build');
+    if (!tugas.ok) {
+      try { toast.warning(bot.nama + ': ' + tugas.alasan); } catch (e) {}
+      return tugas;
+    }
+    try { toast.info(bot.nama + ' menerima tugas (' + rencana.blok.length + ' blok)'); } catch (e) {}
+    return { ok: true, antre: true, jumlah: rencana.blok.length };
+  };
+
+  // Lepas resource GPU milik objek 3D (geometri, material, tekstur).
+  const disposeObjek = (root) => {
+    try {
+      root.traverse((o) => {
+        if (o.geometry && o.geometry.dispose) o.geometry.dispose();
+        const mats = o.material ? [].concat(o.material) : [];
+        for (const m of mats) { if (m.map && m.map.dispose) m.map.dispose(); if (m.dispose) m.dispose(); }
+      });
+    } catch (e) {}
+  };
+
+  // Muat model Roblox untuk bot dari username (memakai API avatar yang sama
+  // dengan Change Avatar: /api/get-avatar?username=...). Berhasil -> mesh bot
+  // diganti; gagal -> tetap avatar kotak bawaan (jangan diam-diam).
+  const botPakaiUsername = async (id, username) => {
+    const bersih = String(username || '').trim().replace(/^@/, '');
+    if (!bersih) return;
+    const w = botsRef.current.get(id);
+    if (!w || !w.avatar) return;
+    // GUARD RACE (review Claude): permintaan terakhir yang menang, bukan yang
+    // selesai terakhir. Token naik tiap permintaan; hasil basi DIBUANG.
+    const token = (tokenSkinRef.current.get(id) || 0) + 1;
+    tokenSkinRef.current.set(id, token);
+    const masihValid = () => tokenSkinRef.current.get(id) === token
+      && botsRef.current.get(id) === w && daftarBot().some((b) => b.id === id);
+    // timeout: fetch bisa menggantung selamanya
+    const ac = new AbortController();
+    const batas = setTimeout(() => ac.abort(), 15000);
+    try {
+      const resp = await fetch(AVATAR_API_BASE + '/api/get-avatar?username=' + encodeURIComponent(bersih), { signal: ac.signal });
+      clearTimeout(batas);
+      if (!masihValid()) return;
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const json = await resp.json();
+      const modelUrl = json && (json.modelUrl || json.objUrl || json.url || (json.data && json.data.modelUrl));
+      const textureUrl = json && (json.textureUrl || (json.data && json.data.textureUrl)) || null;
+      if (!modelUrl) throw new Error('modelUrl kosong');
+      const url = modelUrl.startsWith('http') ? modelUrl : (AVATAR_API_BASE + modelUrl);
+      const lower = url.split('?')[0].toLowerCase();
+      let object3D = null;
+      if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
+        const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
+        object3D = (await new GLTFLoader().loadAsync(url)).scene;
+      } else {
+        const { OBJLoader } = await import('three/examples/jsm/loaders/OBJLoader.js');
+        object3D = await new OBJLoader().loadAsync(url);
+        if (textureUrl) {
+          const tex = await new THREE.TextureLoader().loadAsync(textureUrl.startsWith('http') ? textureUrl : (AVATAR_API_BASE + textureUrl));
+          tex.colorSpace = THREE.SRGBColorSpace;
+          object3D.traverse((o) => { if (o.isMesh) o.material = new THREE.MeshLambertMaterial({ map: tex }); });
+        }
+      }
+      if (!object3D) throw new Error('model kosong');
+      if (!masihValid()) { disposeObjek(object3D); return; }
+      // normalisasi: tinggi bot = tinggi avatar 3.5 x AVATAR_SCALE, kaki di y 0
+      const box0 = new THREE.Box3().setFromObject(object3D);
+      const size0 = box0.getSize(new THREE.Vector3());
+      const s = size0.y > 1e-6 ? (3.5 * AVATAR_SCALE) / size0.y : 1;
+      object3D.scale.setScalar(s);
+      const box1 = new THREE.Box3().setFromObject(object3D);
+      const ctr = box1.getCenter(new THREE.Vector3());
+      object3D.position.x -= ctr.x; object3D.position.z -= ctr.z; object3D.position.y -= box1.min.y;
+      object3D.rotation.y = Math.PI;   // OBJ Roblox menghadap -Z
+      // ganti semua anak mesh avatar bot, kecuali label nama
+      const lama = w.avatar.children.filter((c) => c !== w.label);
+      for (const c of lama) { w.avatar.remove(c); disposeObjek(c); }
+      w.avatar.add(object3D);
+      // status BARU setelah berhasil (dulu "username" disimpan walau gagal)
+      botSkin(id, { jenis: 'username', username: bersih });
+      try { toast.success('Skin bot "' + bersih + '" dipasang'); } catch (e) {}
+    } catch (e) {
+      try { toast.warning('Gagal memuat skin "' + bersih + '": ' + (e && e.message)); } catch (_) {}
+    }
+  };
   const [adminFly, setAdminFly] = useState(false);
   const [pvpMode, setPvpMode] = useState(false);   // bab 241: PVP Mode default OFF saat user masuk
   const [adminWalkSpeed, setAdminWalkSpeed] = useState(10);
@@ -16328,6 +16992,9 @@ Now you can apply Displacement for detailed effect.`);
         ? Math.min(0.05, (_nowT - threeRef.current._camPrevT) / 1000)
         : 0.016;
       threeRef.current._camPrevT = _nowT;
+      // simpan referensi controls (lokal) supaya fitur lain/hook uji bisa memakainya
+      threeRef.current.controls = controls;
+      threeRef.current.camera = camera;
 
       // FIX (2026-10-01): saat SHIFT ditahan utk multi-select (tool ber-gizmo di
       // PC), JANGAN percepat fly-camera — supaya shift murni utk seleksi.
@@ -16527,6 +17194,11 @@ Now you can apply Displacement for detailed effect.`);
 
         controls.update();
       }
+      // ── BOT (permintaan pemilik 2026-12-17): digerakkan DI LUAR cabang mode
+      //    avatar/kamera - dulu saya taruh di dalam `if (avatarMode)` sehingga
+      //    bot DIAM SEPERTI PATUNG di mode kamera (laporan pemilik). Tiap bot
+      //    memakai mode-nya sendiri; label nama selalu menghadap kamera.
+      try { stepBots(_dt, camera, threeRef.current.babftMap ? 207.0 : 0.0, controls); } catch (e) {}
       // Phase 49 v9: tidak ada logika gizmo per-frame. Pelengkapan 6 panah
       // dilakukan sekali saat setup (lihat makeSixArrows di atas).
       // Phase 48: Update particle systems tiap frame
@@ -20612,7 +21284,11 @@ Now you can apply Displacement for detailed effect.`);
         getNsiSize: getNsiSize,
         isNsi: isNsi,
         addBlock: function(slug, x, y, z) {
-          var g = this.makeNsiGeometry(THREE, slug);
+          // ⚠️ JEBAKAN (terukur 2026-12-17): makeNsiGeometry mengembalikan NULL
+          // untuk blok biasa bertekstur (stone_block, wood_block, brick_block).
+          // Tanpa fallback, new THREE.Mesh(null) gagal "morphAttributes".
+          // Jalur penempatan nyata memakai fallback yang sama: || BoxGeometry.
+          var g = this.makeNsiGeometry(THREE, slug) || new THREE.BoxGeometry(1, 1, 1);
           var m = this.makeBlockMaterial(THREE, slug);
           var b = new THREE.Mesh(g, m);
           b.position.set(x, y, z);
@@ -27542,11 +28218,14 @@ Now you can apply Displacement for detailed effect.`);
         )}
 
         {/* bab 241: badge PVP Mode ON — kotak dgn 2 pedang emas menyilang + tulisan di bawahnya.
-            Muncul HANYA saat pvpMode aktif (default OFF = tidak ada apa-apa di layar). Posisi BOTTOM-LEFT
-            karena top-center dipakai badge 'Avatar Mode Aktif' (terbukti saat verifikasi). pointerEvents none. */}
+            Muncul HANYA saat pvpMode aktif. PERMINTAAN PEMILIK (2026-12-18):
+            dipindah dari kiri layar ke TENGAH layar. pointerEvents none. */}
         {pvpMode && (
         <div style={{
-          position: 'absolute', bottom: 16, left: 16,
+          // PERMINTAAN PEMILIK (2026-12-18): tengah layar lalu NAIK - total
+          // 16 + 500 + 20 - 10 = 526 px dari bawah.
+          position: 'absolute', bottom: 526, left: '50%',
+          transform: 'translateX(-50%)',
           backgroundColor: 'rgba(14, 20, 32, 0.92)',
           padding: '10px 22px', borderRadius: 12,
           border: '1px solid rgba(212, 175, 55, 0.65)',
@@ -32957,6 +33636,24 @@ backdropFilter: 'none',boxShadow:'0 16px 48px rgba(0,0,0,0.5), 0 0 24px rgba(99,
         onInfiniteJump={handleAdminInfiniteJump}
         onTeleportToTeam={handleAdminTeleportToTeam}
         onChangeAvatar={() => setShowChangeAvatar(true)}
+        bots={botsUi}
+        botMaksSmart={BOT_MAKS_SMART}
+        onSummonDummy={() => botSummon('dummy')}
+        onSummonSmart={() => botSummon('smart')}
+        onClearAllBots={botSemua}
+        onSetBotMode={botMode}
+        onSetBotSkin={(id, skin) => {
+          // skin username = benar-benar memuat model Roblox; default = simpan saja
+          if (skin && skin.jenis === 'username') botPakaiUsername(id, skin.username);
+          else botSkin(id, skin);
+        }}
+        onDeleteBot={botHapus}
+        onCancelBotTask={botBatalTugas}
+        onBotCommand={botPerintahBuild}
+        onSpawnPreview={botSpawnPratinjau}
+        onBotTemplate={botTemplate}
+        botTemplates={BOT_TEMPLATES}
+        debugBotData={debugBotData}
         teamName={(BABFT_TEAMS.find((t) => t.key === (babftTeam || 'white')) || {}).name}
         timeOfDay={babftTimeOfDay}
         onTimeOfDay={(v) => {

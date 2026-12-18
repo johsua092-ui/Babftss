@@ -5,7 +5,7 @@ import {
   Infinity as InfinityIcon, Gauge, ChevronDown, ChevronRight, Minus, X,
   GripHorizontal, Lock, UserRound, RotateCcw, Wind, Scan, Sparkles, Plane,
   MapPin, Sun, Moon,
-  Swords,
+  Swords, Bot,
 } from 'lucide-react';
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -51,6 +51,7 @@ const ACCENT = {
   scene: '#22c55e',
   build: '#f59e0b',
   player: '#a855f7',
+  bot: '#38bdf8',
 };
 
 /* ── Switch kustom (bukan checkbox bawaan) ── */
@@ -404,6 +405,12 @@ export default function AdminPanel({
   onTeleportToTeam, teamName,
   pvpMode, onPvp,
   onChangeAvatar,
+  // ── BOT (permintaan pemilik 2026-12-17) - opsional agar pemakaian lama aman ──
+  bots = [], botMaksSmart = 7,
+  onSummonDummy, onSummonSmart, onClearAllBots,
+  onSetBotMode, onSetBotSkin, onDeleteBot, onBotCommand, onSpawnPreview, onCancelBotTask,
+  onBotTemplate, botTemplates = [],
+  debugBotData = [],
   timeOfDay, onTimeOfDay,
   onResetPlayer,
 }) {
@@ -426,6 +433,16 @@ export default function AdminPanel({
   const [openScene, setOpenScene] = useState(true);
   const [openBuild, setOpenBuild] = useState(true);
   const [openPlayer, setOpenPlayer] = useState(true);
+  const [openBot, setOpenBot] = useState(true);
+  // Konfirmasi Clear All Bot (permintaan pemilik: "apakah anda ingin menghapus semua bot?")
+  const [konfirmasiBot, setKonfirmasiBot] = useState(false);
+  // Jendela skin username bot (id bot yang sedang diedit + isi input)
+  const [skinBotId, setSkinBotId] = useState(null);
+  const [skinUserInput, setSkinUserInput] = useState('');
+  // Pratinjau lokasi spawn (default NYALA - permintaan pemilik)
+  const [spawnPratinjau, setSpawnPratinjau] = useState(true);
+  // Panel debug bot (opsional)
+  const [debugBotNyala, setDebugBotNyala] = useState(false);
 
   // Posisi awal (permintaan pemilik 2026-12-16): "imbang di tengah", lalu
   // digeser. Riwayat angka: +100 -> +600 -> +400 -> +300 -> FINAL +500 dari
@@ -941,7 +958,249 @@ export default function AdminPanel({
 
         <div style={{ height: 1, background: 'linear-gradient(90deg, transparent, rgba(148,163,184,0.2), transparent)', margin: '6px 0 3px' }} />
 
-        {/* ══════ PLAYER ══════ */}
+        {/* ══════ BOT (permintaan pemilik 2026-12-17) ══════ */}
+        <SectionHeader
+          label="Bot"
+          icon={<Bot size={12} />}
+          isOpen={openBot}
+          onClick={() => setOpenBot((v) => !v)}
+          accent={ACCENT.bot}
+        />
+        {openBot && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {/* Clear All Bot + konfirmasi */}
+            <button
+              type="button"
+              onClick={() => setKonfirmasiBot(true)}
+              disabled={bots.length === 0}
+              style={{
+                padding: '7px 9px', borderRadius: 8, cursor: bots.length ? 'pointer' : 'default',
+                background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.5)',
+                color: '#f87171', fontSize: 10.5, fontWeight: 800, letterSpacing: 0.5,
+                opacity: bots.length ? 1 : 0.5,
+              }}
+            >
+              Clear All Bot ({bots.length})
+            </button>
+            {konfirmasiBot && (
+              <div style={{
+                padding: '8px 9px', borderRadius: 8, background: 'rgba(127,29,29,0.25)',
+                border: '1px solid rgba(248,113,113,0.55)',
+              }}>
+                <div style={{ fontSize: 10.5, color: '#fecaca', fontWeight: 700, marginBottom: 6 }}>
+                  Apakah Anda ingin menghapus semua bot?
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button type="button" onClick={() => { setKonfirmasiBot(false); if (onClearAllBots) onClearAllBots(); }}
+                    style={{ flex: 1, padding: '5px 0', borderRadius: 6, cursor: 'pointer', background: 'rgba(239,68,68,0.3)', border: '1px solid #ef4444', color: '#fff', fontSize: 10, fontWeight: 800 }}>
+                    Ya, hapus semua
+                  </button>
+                  <button type="button" onClick={() => setKonfirmasiBot(false)}
+                    style={{ flex: 1, padding: '5px 0', borderRadius: 6, cursor: 'pointer', background: 'rgba(148,163,184,0.12)', border: '1px solid rgba(148,163,184,0.4)', color: '#cbd5e1', fontSize: 10, fontWeight: 700 }}>
+                    Batal
+                  </button>
+                </div>
+              </div>
+            )}
+            {/* Summon */}
+            <div style={{ display: 'flex', gap: 5 }}>
+              <button type="button" onClick={() => onSummonDummy && onSummonDummy()}
+                style={{ flex: 1, padding: '6px 0', borderRadius: 7, cursor: 'pointer', background: 'rgba(34,197,94,0.14)', border: '1px solid rgba(34,197,94,0.55)', color: '#86efac', fontSize: 9.5, fontWeight: 800 }}>
+                Summon Dummy Bot
+              </button>
+              <button type="button" onClick={() => onSummonSmart && onSummonSmart()}
+                style={{ flex: 1, padding: '6px 0', borderRadius: 7, cursor: 'pointer', background: 'rgba(168,85,247,0.14)', border: '1px solid rgba(168,85,247,0.55)', color: '#d8b4fe', fontSize: 9.5, fontWeight: 800 }}>
+                Summon Smart Bot
+              </button>
+            </div>
+            <div style={{ fontSize: 8.5, color: '#8798b0', lineHeight: 1.4 }}>
+              Dummy: tanpa batas, hanya gerak (tidak bisa build). Smart: maks {botMaksSmart} ({bots.filter((b) => b.jenis === 'smart').length}/{botMaksSmart}), bisa build.
+            </div>
+            {/* Toggle pratinjau lokasi spawn (permintaan pemilik, default NYALA) */}
+            <div
+              role="switch"
+              aria-checked={spawnPratinjau}
+              onClick={() => { const n = !spawnPratinjau; setSpawnPratinjau(n); if (onSpawnPreview) onSpawnPreview(n); }}
+              style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                padding: '6px 9px', borderRadius: 8, cursor: 'pointer',
+                background: 'rgba(15,23,42,0.55)', border: '1px solid rgba(56,189,248,0.3)',
+              }}
+            >
+              <span style={{ fontSize: 9.5, color: '#cbd5e1', fontWeight: 700 }}>Pratinjau lokasi spawn bot</span>
+              <span style={{
+                width: 30, height: 16, borderRadius: 999, position: 'relative',
+                background: spawnPratinjau ? 'rgba(56,189,248,0.55)' : 'rgba(148,163,184,0.25)',
+                border: '1px solid rgba(56,189,248,0.5)', transition: 'background 0.15s ease',
+              }}>
+                <span style={{
+                  position: 'absolute', top: 1, left: spawnPratinjau ? 15 : 1, width: 12, height: 12,
+                  borderRadius: '50%', background: '#e2e8f0', transition: 'left 0.15s ease',
+                }} />
+              </span>
+            </div>
+            {/* PANEL DEBUG BOT (opsional): keadaan per bot - untuk diagnosa. */}
+            <button type="button" onClick={() => setDebugBotNyala((v) => !v)}
+              style={{
+                padding: '5px 9px', borderRadius: 8, cursor: 'pointer', textAlign: 'left',
+                background: debugBotNyala ? 'rgba(56,189,248,0.16)' : 'rgba(15,23,42,0.5)',
+                border: '1px solid rgba(56,189,248,0.35)', color: '#7dd3fc', fontSize: 9, fontWeight: 800,
+              }}>
+              {debugBotNyala ? '▼' : '▶'} Panel Debug Bot
+            </button>
+            {debugBotNyala && (
+              <div style={{ borderRadius: 8, background: 'rgba(8,15,28,0.85)', border: '1px solid rgba(56,189,248,0.25)', padding: '5px 7px', overflowX: 'auto' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 0.8fr 0.9fr 0.6fr 0.5fr 0.5fr', gap: 3, fontSize: 7.5, color: '#64849e', fontWeight: 800, marginBottom: 3 }}>
+                  <span>NAMA</span><span>MODE</span><span>JARAK</span><span>AKSI</span><span>GALAT</span><span>SNAP</span>
+                </div>
+                {(debugBotData || []).length === 0 && (
+                  <div style={{ fontSize: 8.5, color: '#64849e' }}>Belum ada bot.</div>
+                )}
+                {(debugBotData || []).map((d) => (
+                  <div key={d.id} style={{ display: 'grid', gridTemplateColumns: '1.4fr 0.8fr 0.9fr 0.6fr 0.5fr 0.5fr', gap: 3, fontSize: 8, color: d.meshYatim ? '#f87171' : '#cbd5e1', padding: '1px 0' }}>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.nama}</span>
+                    <span>{d.mode}</span>
+                    <span>{d.jarak}</span>
+                    <span>{d.aksiJarak}</span>
+                    <span style={{ color: d.galat ? '#f87171' : '#64748b' }}>{d.galat}</span>
+                    <span>{d.snap}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {/* Daftar bot */}
+            {bots.map((b) => (
+              <div key={b.id} style={{
+                padding: '6px 8px', borderRadius: 8, background: 'rgba(15,23,42,0.55)',
+                border: '1px solid rgba(148,163,184,0.16)', display: 'flex', flexDirection: 'column', gap: 4,
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span style={{ fontSize: 10, fontWeight: 800, color: b.jenis === 'smart' ? '#d8b4fe' : '#86efac' }}>
+                    {b.nama} <span style={{ opacity: 0.7, fontWeight: 600 }}>({b.jenis})</span>
+                  </span>
+                  <span style={{ display: 'flex', gap: 6 }}>
+                    <button type="button" onClick={() => onCancelBotTask && onCancelBotTask(b.id)}
+                      style={{ cursor: 'pointer', background: 'transparent', border: 'none', color: '#fbbf24', fontSize: 10, fontWeight: 700 }}>
+                      batal tugas
+                    </button>
+                    <button type="button" onClick={() => onDeleteBot && onDeleteBot(b.id)}
+                      style={{ cursor: 'pointer', background: 'transparent', border: 'none', color: '#f87171', fontSize: 10, fontWeight: 700 }}>
+                      hapus
+                    </button>
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: 3 }}>
+                  {['diam', 'jalan', 'lari', 'lompat'].map((md) => (
+                    <button key={md} type="button" onClick={() => onSetBotMode && onSetBotMode(b.id, md)}
+                      style={{
+                        flex: 1, padding: '3px 0', borderRadius: 5, cursor: 'pointer', fontSize: 8.5, fontWeight: 700,
+                        background: b.mode === md ? 'rgba(34,197,94,0.25)' : 'rgba(148,163,184,0.1)',
+                        border: '1px solid ' + (b.mode === md ? 'rgba(34,197,94,0.7)' : 'rgba(148,163,184,0.25)'),
+                        color: b.mode === md ? '#86efac' : '#94a3b8',
+                      }}>
+                      {md}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', gap: 3 }}>
+                  <button type="button" onClick={() => onSetBotSkin && onSetBotSkin(b.id, { jenis: 'default' })}
+                    style={{ flex: 1, padding: '3px 0', borderRadius: 5, cursor: 'pointer', fontSize: 8.5, fontWeight: 700, background: b.skin && b.skin.jenis === 'default' ? 'rgba(56,189,248,0.22)' : 'rgba(148,163,184,0.1)', border: '1px solid rgba(148,163,184,0.25)', color: '#cbd5e1' }}>
+                    skin default
+                  </button>
+                  <button type="button" onClick={() => {
+                    // PERMINTAAN PEMILIK 2026-12-17: "kalau mau enter nama skin
+                    // username roblox jangan pakai web [prompt], bikin design
+                    // jendela lagi yang bisa di cancel atau confirm".
+                    setSkinBotId(b.id);
+                    setSkinUserInput((b.skin && b.skin.username) || '');
+                  }}
+                    style={{ flex: 1, padding: '3px 0', borderRadius: 5, cursor: 'pointer', fontSize: 8.5, fontWeight: 700, background: b.skin && b.skin.jenis === 'username' ? 'rgba(56,189,248,0.22)' : 'rgba(148,163,184,0.1)', border: '1px solid rgba(148,163,184,0.25)', color: '#cbd5e1' }}>
+                    skin username
+                  </button>
+                </div>
+                {/* Perintah build - HANYA Smart Bot (Dummy dikunci di modul). */}
+                {b.jenis === 'smart' && (
+                  <>
+                  <div style={{ display: 'flex', gap: 3 }}>
+                    {(botTemplates || []).map((tp) => (
+                      <button key={tp.key} type="button" title={tp.ket}
+                        onClick={() => onBotTemplate && onBotTemplate(b.id, tp.key)}
+                        style={{
+                          flex: 1, minWidth: 0, padding: '4px 2px', borderRadius: 5, cursor: 'pointer',
+                          fontSize: 8.5, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                          background: 'rgba(168,85,247,0.16)', border: '1px solid rgba(168,85,247,0.55)', color: '#d8b4fe',
+                        }}>
+                        {tp.nama}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', gap: 3 }}>
+                    <input
+                      placeholder="build wedge di 0 3 0"
+                      onKeyDown={(e) => {
+                        if (e.key !== 'Enter') return;
+                        const v = e.currentTarget.value;
+                        if (v && onBotCommand) onBotCommand(b.id, v);
+                        e.currentTarget.value = '';
+                      }}
+                      style={{
+                        flex: 1, minWidth: 0, padding: '3px 6px', borderRadius: 5, fontSize: 8.5,
+                        background: 'rgba(15,23,42,0.7)', border: '1px solid rgba(168,85,247,0.4)',
+                        color: '#e2e8f0', outline: 'none',
+                      }}
+                    />
+                    <span style={{ fontSize: 8, color: '#a78bfa', alignSelf: 'center', fontWeight: 700 }}>Enter</span>
+                  </div>
+                  </>
+                )}
+              </div>
+            ))}
+            {/* Jendela skin username (Batal / Simpan) - pengganti window.prompt */}
+            {skinBotId && (
+              <div style={{
+                padding: '9px 10px', borderRadius: 8, background: 'rgba(8,20,40,0.9)',
+                border: '1px solid rgba(56,189,248,0.55)', display: 'flex', flexDirection: 'column', gap: 6,
+              }}>
+                <div style={{ fontSize: 10, fontWeight: 800, color: '#7dd3fc' }}>Skin Bot - Username Roblox</div>
+                <input
+                  autoFocus
+                  value={skinUserInput}
+                  onChange={(e) => setSkinUserInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter' && skinUserInput.trim()) {
+                      if (onSetBotSkin) onSetBotSkin(skinBotId, { jenis: 'username', username: skinUserInput.trim() });
+                      setSkinBotId(null); setSkinUserInput('');
+                    } else if (e.key === 'Escape') { setSkinBotId(null); setSkinUserInput(''); }
+                  }}
+                  placeholder="username Roblox (tanpa @)"
+                  style={{
+                    padding: '5px 8px', borderRadius: 6, fontSize: 10,
+                    background: 'rgba(15,23,42,0.8)', border: '1px solid rgba(56,189,248,0.45)',
+                    color: '#e2e8f0', outline: 'none',
+                  }}
+                />
+                <div style={{ display: 'flex', gap: 5 }}>
+                  <button type="button" disabled={!skinUserInput.trim()}
+                    onClick={() => {
+                      if (onSetBotSkin && skinUserInput.trim()) onSetBotSkin(skinBotId, { jenis: 'username', username: skinUserInput.trim() });
+                      setSkinBotId(null); setSkinUserInput('');
+                    }}
+                    style={{ flex: 1, padding: '4px 0', borderRadius: 6, cursor: skinUserInput.trim() ? 'pointer' : 'default', background: 'rgba(56,189,248,0.22)', border: '1px solid rgba(56,189,248,0.7)', color: '#bae6fd', fontSize: 9.5, fontWeight: 800, opacity: skinUserInput.trim() ? 1 : 0.5 }}>
+                    Simpan
+                  </button>
+                  <button type="button" onClick={() => { setSkinBotId(null); setSkinUserInput(''); }}
+                    style={{ flex: 1, padding: '4px 0', borderRadius: 6, cursor: 'pointer', background: 'rgba(148,163,184,0.12)', border: '1px solid rgba(148,163,184,0.4)', color: '#cbd5e1', fontSize: 9.5, fontWeight: 700 }}>
+                    Batal
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div style={{ height: 1, background: 'linear-gradient(90deg, transparent, rgba(148,163,184,0.2), transparent)', margin: '6px 0 3px' }} />
+
         <SectionHeader
           label="Player"
           icon={<UserRound size={12} />}

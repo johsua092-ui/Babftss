@@ -279,7 +279,9 @@ export function updateAvatarPhysics(
     _avPos = avatar.getWorldPosition(new THREE.Vector3());
   }
 
-    if (!u.hasInitializedPos || u.prevPos.distanceTo(_avPos) > 10.0) {
+    // BOT: jangan sentuh kamera sama sekali, termasuk inisialisasi fokus ini
+    // (terukur: blok ini memindahkan kamera walau bagian bawah dilewati).
+    if (!u.tanpaKamera && (!u.hasInitializedPos || u.prevPos.distanceTo(_avPos) > 10.0)) {
     u.prevPos.copy(_avPos);
     u.hasInitializedPos = true;
     u.zoomDist = (typeof u.zoomDist === 'number' && u.zoomDist >= 1.2) ? u.zoomDist : 18.0;
@@ -316,6 +318,13 @@ export function updateAvatarPhysics(
     // Duduk: pose dijaga oleh handler di atas — jangan diganggu walk/idle lerp
   } else if (isMoving && !u.flyEnabled) {
     moveDir.normalize();
+    // SISTEM PENGAWAS JARAK BOT (2026-12-17): bila app menetapkan arah paksa
+    // (mendekat/menjauh dari player), arah itu yang dipakai - bukan arah kamera.
+    if (u.arahPaksa) {
+      moveDir.set(u.arahPaksa.x || 0, 0, u.arahPaksa.z || 0);
+      if (moveDir.lengthSq() < 1e-6) moveDir.set(0, 0, 1);
+      moveDir.normalize();
+    }
 
     // Roblox Humanoid AutoRotate (avatar berputar luwes menghadap arah gerak)
     const targetAngle = Math.atan2(moveDir.x, moveDir.z);
@@ -694,11 +703,22 @@ export function updateAvatarPhysics(
 
   const isFirstPerson = u.zoomDist <= 1.2;
 
+  // BOT: fisika penuh TANPA menyentuh kamera (permintaan pemilik 2026-12-17:
+  // "ketika saya summon bot apapun dia kameranya tidak pindah! kamera tetap
+  // absolut di avatar saya"). updateAvatarPhysics MENULIS camera.position di
+  // bagian bawah - untuk bot bagian itu dilewati.
+  if (u.tanpaKamera) {
+    u.prevPos.copy(_avPos);
+    return;
+  }
+
   // ── ROBLOX CAMERA SYSTEM ──
   // Translation delta avatar frame ini
   const deltaPos = new THREE.Vector3().subVectors(_avPos, u.prevPos);
   u.prevPos.copy(_avPos);
 
+  // (Penjaga bot ganda dihapus - review Claude: blok kedua tidak pernah
+  //  tercapai karena blok pertama sudah return.)
   if (isFirstPerson) {
     // ═════════════════════════════════════════════════════════════════════════
     // ── ROBLOX FIRST PERSON VIEW (TIDAK TERBANG, PUSAT PIVOT DI MATA AVATAR!) ──
